@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.log
+.DS_Store
+storage/
+storage/*
+!storage/.gitkeep

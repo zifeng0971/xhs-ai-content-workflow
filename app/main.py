@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app.models import MetricsInsertRequest, SeedHotspotsRequest
+from app.providers.deepseek import DeepSeekProvider
+from app.responses import failure, success
+from app.services.asset_service import generate_cover_assets
+from app.services.content_service import generate_content_packages
+from app.services.hotspot_service import seed_hotspots
+from app.services.metrics_service import insert_metrics
+from app.services.publish_service import get_ready_publish_packages
+from app.services.review_service import review_content_packages
+from app.services.strategy_service import review_strategy
+from app.services.topic_service import generate_topics_from_hotspots
+
+app = FastAPI(title="xhs-ai-content-workflow", version="0.2.0")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(status_code=500, content=failure(str(exc)))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content=failure(str(exc)))
+
+
+def _ok(data: Any = None) -> dict[str, Any]:
+    return success(data)
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return _ok({"status": "ok"})
+
+
+@app.post("/hotspots/seed")
+def api_seed_hotspots(payload: SeedHotspotsRequest) -> dict[str, Any]:
+    return _ok(seed_hotspots(payload.keywords, payload.source))
+
+
+@app.post("/topics/generate-from-hotspots")
+def api_generate_topics_from_hotspots(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
+    return _ok(generate_topics_from_hotspots(DeepSeekProvider(), limit))
+
+
+@app.post("/content/generate")
+def api_generate_content(limit: int = Query(default=3, ge=1, le=20)) -> dict[str, Any]:
+    return _ok(generate_content_packages(DeepSeekProvider(), limit))
+
+
+@app.post("/content/review")
+def api_review_content(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
+    return _ok(review_content_packages(limit))
+
+
+@app.post("/assets/generate-cover")
+def api_generate_cover_assets(limit: int = Query(default=3, ge=1, le=20)) -> dict[str, Any]:
+    return _ok(generate_cover_assets(limit))
+
+
+@app.get("/publish-packages/ready")
+def api_ready_publish_packages(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
+    return _ok(get_ready_publish_packages(limit))
+
+
+@app.post("/metrics/insert")
+def api_insert_metrics(payload: MetricsInsertRequest) -> dict[str, Any]:
+    return _ok(insert_metrics(payload))
+
+
+@app.post("/strategy/review")
+def api_strategy_review(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return _ok(review_strategy(limit))
+
+
+@app.post("/workflow/run-daily")
+def api_run_daily_workflow() -> dict[str, Any]:
+    summary = {
+        "topics": generate_topics_from_hotspots(DeepSeekProvider(), limit=5),
+        "content": generate_content_packages(DeepSeekProvider(), limit=3),
+        "review": review_content_packages(limit=5),
+        "assets": generate_cover_assets(limit=3),
+        "auto_publish": False,
+    }
+    return _ok(summary)

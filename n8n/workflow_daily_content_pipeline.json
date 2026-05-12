@@ -1,0 +1,319 @@
+{
+  "name": "xhs-ai-content-workflow daily content pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/health",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "health-check",
+      "name": "GET /health",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.ok }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-health-ok",
+      "name": "IF health ok",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/workflow/run-daily",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "run-daily",
+      "name": "POST /workflow/run-daily",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -180,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.ok }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-daily-ok",
+      "name": "IF daily run ok",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        60,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/publish-packages/ready?limit=5",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "ready-packages",
+      "name": "GET /publish-packages/ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        300,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ Array.isArray($json.data) ? $json.data.length : 0 }}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "if-has-ready",
+      "name": "IF has ready packages",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        540,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "manual-review-summary",
+              "name": "manual_review_summary",
+              "type": "string",
+              "value": "=Ready publish packages: {{ $json.data.length }}. Please review manually in the FastAPI response before publishing."
+            },
+            {
+              "id": "packages",
+              "name": "packages",
+              "type": "array",
+              "value": "={{ $json.data }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "manual-review-placeholder",
+      "name": "Manual Review Notification Placeholder",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        780,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "no-ready-summary",
+              "name": "summary",
+              "type": "string",
+              "value": "No ready publish packages found. No manual publish action required."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "no-ready-packages",
+      "name": "No Ready Packages",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        780,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "error-summary",
+              "name": "error_summary",
+              "type": "string",
+              "value": "=Pipeline failed. Check FastAPI status, Supabase/DeepSeek config, and node input: {{ JSON.stringify($json) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "error-notification-placeholder",
+      "name": "Error Notification Placeholder",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        300,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "GET /health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /health": {
+      "main": [
+        [
+          {
+            "node": "IF health ok",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF health ok": {
+      "main": [
+        [
+          {
+            "node": "POST /workflow/run-daily",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Notification Placeholder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /workflow/run-daily": {
+      "main": [
+        [
+          {
+            "node": "IF daily run ok",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF daily run ok": {
+      "main": [
+        [
+          {
+            "node": "GET /publish-packages/ready",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Notification Placeholder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /publish-packages/ready": {
+      "main": [
+        [
+          {
+            "node": "IF has ready packages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF has ready packages": {
+      "main": [
+        [
+          {
+            "node": "Manual Review Notification Placeholder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Ready Packages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "v0.4-contract",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

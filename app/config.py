@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: str = Field(default="local", alias="APP_ENV")
+    app_base_url: str = Field(default="http://127.0.0.1:8000", alias="APP_BASE_URL")
+
+    supabase_url: str = Field(default="", alias="SUPABASE_URL")
+    supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
+
+    deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
+    deepseek_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
+    deepseek_model_fast: str = Field(default="deepseek-v4-flash", alias="DEEPSEEK_MODEL_FAST")
+    deepseek_model_reasoning: str = Field(default="deepseek-reasoner", alias="DEEPSEEK_MODEL_REASONING")
+
+    gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
+    gemini_model_strategy: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL_STRATEGY")
+
+    image_provider: str = Field(default="mock", alias="IMAGE_PROVIDER")
+    nano_banana_api_key: str = Field(default="", alias="NANO_BANANA_API_KEY")
+    nano_banana_base_url: str = Field(default="", alias="NANO_BANANA_BASE_URL")
+    openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    openai_image_model: str = Field(default="gpt-image-1", alias="OPENAI_IMAGE_MODEL")
+
+    font_path: str = Field(default="", alias="FONT_PATH")
+    local_storage_dir: str = Field(default="storage", alias="LOCAL_STORAGE_DIR")
+
+    def require_supabase(self) -> None:
+        missing = []
+        if not self.supabase_url:
+            missing.append("SUPABASE_URL")
+        if not self.supabase_service_role_key:
+            missing.append("SUPABASE_SERVICE_ROLE_KEY")
+        if missing:
+            raise RuntimeError(f"Missing required Supabase config: {', '.join(missing)}")
+
+    def require_deepseek(self) -> None:
+        if not self.deepseek_api_key:
+            raise RuntimeError("Missing DEEPSEEK_API_KEY. Configure .env before calling text-generation workflows.")
+
+    def require_openai_image(self) -> None:
+        if not self.openai_api_key:
+            raise RuntimeError("Missing OPENAI_API_KEY. Use IMAGE_PROVIDER=mock locally or configure the key.")
+
+    def require_nano_banana(self) -> None:
+        missing = []
+        if not self.nano_banana_api_key:
+            missing.append("NANO_BANANA_API_KEY")
+        if not self.nano_banana_base_url:
+            missing.append("NANO_BANANA_BASE_URL")
+        if missing:
+            raise RuntimeError(f"Missing Nano Banana config: {', '.join(missing)}")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

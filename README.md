@@ -1,0 +1,269 @@
+# xhs-ai-content-workflow
+
+API-first AI 内容自动化工作流，用于“小红书类心理测试内容”的生产闭环。v0.4 固定 n8n workflow JSON 契约，同时继续保持本机真实可运行、Provider 可替换、数据库状态驱动、n8n 只负责调度的后端架构。
+
+当前不会做小红书自动发布。原因是自动发布涉及平台规则、账号风控、人工审核和合规责任，当前版本只输出人工发布包，由人确认后再发布。
+
+## 架构图
+
+```mermaid
+flowchart TD
+  A["n8n Schedule Trigger"] --> B["FastAPI /workflow/run-daily"]
+  B --> C["hotspots -> topics"]
+  C --> D["topics -> content_packages"]
+  D --> E["content review"]
+  E --> F["mock/openai/nano image provider"]
+  F --> G["assets"]
+  G --> H["GET /publish-packages/ready"]
+  H --> I["Human review and manual publish"]
+  J["metrics"] --> K["strategy_memory"]
+  K --> C
+```
+
+## 本机环境要求
+
+- 推荐 Python 3.11
+- 项目提供 `.python-version`：`3.11.9`
+- 不要使用 `/tmp` 临时虚拟环境
+- 如果本机没有 `python3.11` 或 `python3 --version` 不是 3.11/3.12，请先安装 Python 3.11 或 3.12
+
+## 安装步骤
+
+```bash
+cd xhs-ai-content-workflow
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+也可以显式使用：
+
+```bash
+python3.11 -m venv .venv
+```
+
+## Make 命令
+
+```bash
+make install
+make run
+make test
+make check
+make smoke
+make workflow
+```
+
+- `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
+- `make run`：启动 FastAPI，本地默认端口 `8000`。
+- `make test`：运行 `pytest -q`。
+- `make check`：运行 `py_compile` 和 pytest。
+- `make smoke`：运行本机 API smoke test。
+- `make workflow`：模拟 n8n daily pipeline，只调用 `/health`、`/workflow/run-daily`、`/publish-packages/ready`。
+
+如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
+
+## .env 配置
+
+```bash
+cp .env.example .env
+```
+
+本地第一阶段建议：
+
+```env
+APP_ENV=local
+APP_BASE_URL=http://127.0.0.1:8000
+IMAGE_PROVIDER=mock
+LOCAL_STORAGE_DIR=storage
+```
+
+文本生成和数据库工作流需要配置 Supabase 与 DeepSeek 环境变量。真实图像 API 不是本地启动必需项，`IMAGE_PROVIDER=mock` 时不需要图像 API key。
+
+## Supabase schema
+
+SQL 已独立放在：
+
+- `sql/001_init_schema.sql`
+- `sql/002_seed_dev_data.sql`
+
+在 Supabase SQL Editor 中先执行 `001_init_schema.sql`，需要开发样例数据时再执行 `002_seed_dev_data.sql`。
+
+## 本地启动
+
+```bash
+source .venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+```
+
+验证：
+
+```bash
+curl http://localhost:8000/health
+```
+
+统一响应格式：
+
+```json
+{"ok": true, "data": {"status": "ok"}, "error": null}
+```
+
+## Smoke test
+
+服务启动后运行：
+
+```bash
+make smoke
+```
+
+也可以手动运行：
+
+```bash
+source .venv/bin/activate
+python scripts/run_local_smoke_test.py
+```
+
+它会按顺序调用：
+
+1. `/health`
+2. `/hotspots/seed`
+3. `/topics/generate-from-hotspots`
+4. `/content/generate`
+5. `/content/review`
+6. `/assets/generate-cover`
+7. `/publish-packages/ready`
+
+注意：完整 smoke test 需要 Supabase 和 DeepSeek 配置。若只想验证本机 API，请运行 `/health` 和 `make test`。
+
+图像生成默认使用 `IMAGE_PROVIDER=mock`，这是为了保证本机 smoke test 不会被真实图像 API、余额、网络或供应商状态卡住。接真实图像 provider 前，mock provider 应该始终保持可用。
+
+## v0.3 本机验证流程
+
+```bash
+pwd
+python3 --version
+which python3
+ls -la .venv
+source .venv/bin/activate && python --version
+make check
+```
+
+需要完整 API 链路时：
+
+```bash
+# 终端 1
+make run
+
+# 终端 2
+make smoke
+```
+
+## n8n 接入
+
+n8n 只做调度和通知，不写复杂业务逻辑。
+
+推荐 workflow 文件：
+
+- `n8n/workflow_daily_content_pipeline.json`
+- `n8n/workflow_daily_content_pipeline.md`
+
+导入 n8n 后，根据你的部署方式设置 `APP_BASE_URL`：
+
+- n8n 本机安装：`http://localhost:8000`
+- n8n Docker：`http://host.docker.internal:8000`
+- 远程服务器：你的公网或内网 API 地址
+
+最小节点：
+
+```text
+Schedule Trigger
+↓
+HTTP Request GET /health
+↓
+HTTP Request POST /workflow/run-daily
+↓
+HTTP Request GET /publish-packages/ready
+↓
+通知人工审核
+```
+
+详见 `n8n/README.md`。
+
+不用 n8n 时，可在本机模拟调度契约：
+
+```bash
+# 终端 1
+make run
+
+# 终端 2
+make workflow
+```
+
+v0.4 仍然使用 mock 图像 provider，目的是固定调度契约时不被真实图像 API 的成本、网络、余额或供应商状态影响。v0.5 可以接真实 image provider，但应保留 mock provider，并不改 n8n 调度契约。
+
+v0.4 仍不接小红书自动发布。人工审核和手动发布是当前合规边界，后端只提供 ready publish package。
+
+## GitHub 初次提交建议
+
+当前仓库不自动添加远程、不自动 push。首次提交前建议：
+
+```bash
+git status
+grep -R "sk-" . --exclude-dir=.git --exclude=.env --exclude-dir=.venv
+git add .
+git commit -m "Initialize xhs AI content workflow"
+```
+
+确认 `.env`、`.venv/`、`storage/`、`__pycache__/` 和日志文件未进入 Git。
+
+## API key 安全
+
+- 不要把任何 API key 写入代码、README、SQL、测试或日志。
+- 不要提交 `.env`。
+- 不要在 issue、PR、截图或终端输出中展示 key。
+- 提交前可运行：
+
+```bash
+grep -R "sk-" . --exclude-dir=.git --exclude=.env --exclude-dir=.venv
+```
+
+## 新增 API
+
+- `POST /assets/generate-cover?limit=3`
+- `GET /publish-packages/ready?limit=5`
+- `POST /metrics/insert`
+- `POST /strategy/review`
+- `POST /workflow/run-daily`
+
+保留 v0.1 API：
+
+- `GET /health`
+- `POST /hotspots/seed`
+- `POST /topics/generate-from-hotspots`
+- `POST /content/generate`
+- `POST /content/review`
+
+## 真实图像 API 接入方式
+
+本地默认：
+
+```env
+IMAGE_PROVIDER=mock
+```
+
+接 OpenAI 图像：
+
+```env
+IMAGE_PROVIDER=openai
+OPENAI_API_KEY=
+OPENAI_IMAGE_MODEL=gpt-image-1
+```
+
+接 Nano Banana 类 HTTP 图像服务：
+
+```env
+IMAGE_PROVIDER=nano_banana
+NANO_BANANA_API_KEY=
+NANO_BANANA_BASE_URL=
+```
+
+不要把任何 API key 写入代码、README 或 SQL。
