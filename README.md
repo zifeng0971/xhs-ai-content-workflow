@@ -51,6 +51,8 @@ make test
 make check
 make smoke
 make workflow
+make image-mock
+make image-openai-dry
 ```
 
 - `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
@@ -59,6 +61,8 @@ make workflow
 - `make check`：运行 `py_compile` 和 pytest。
 - `make smoke`：运行本机 API smoke test。
 - `make workflow`：模拟 n8n daily pipeline，只调用 `/health`、`/workflow/run-daily`、`/publish-packages/ready`。
+- `make image-mock`：使用 mock provider 生成本地测试图。
+- `make image-openai-dry`：初始化 OpenAI image provider，但不调用真实外部 API。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -202,6 +206,42 @@ v0.4 仍然使用 mock 图像 provider，目的是固定调度契约时不被真
 
 v0.4 仍不接小红书自动发布。人工审核和手动发布是当前合规边界，后端只提供 ready publish package。
 
+## v0.5 OpenAI Image Provider
+
+OpenAI Image Provider 已接入真实实现，但本机测试仍默认推荐：
+
+```env
+IMAGE_PROVIDER=mock
+```
+
+`.env` 中 OpenAI 图像相关配置为：
+
+```env
+OPENAI_API_KEY=
+OPENAI_IMAGE_MODEL=gpt-image-2
+```
+
+dry run，不调用真实外部 API：
+
+```bash
+make image-openai-dry
+```
+
+mock 本地测试：
+
+```bash
+make image-mock
+```
+
+手动真实调用示例。注意，这会产生真实图像 API 费用：
+
+```bash
+source .venv/bin/activate
+IMAGE_PROVIDER=openai python scripts/test_image_provider.py --provider openai --yes-call-real-api --prompt "clean vertical background for a Xiaohongshu personality test cover, no text"
+```
+
+不要把 `OPENAI_API_KEY` 写入代码、README、SQL、测试、日志或 Git 提交。
+
 ## GitHub 初次提交建议
 
 当前仓库不自动添加远程、不自动 push。首次提交前建议：
@@ -255,7 +295,7 @@ IMAGE_PROVIDER=mock
 ```env
 IMAGE_PROVIDER=openai
 OPENAI_API_KEY=
-OPENAI_IMAGE_MODEL=gpt-image-1
+OPENAI_IMAGE_MODEL=gpt-image-2
 ```
 
 接 Nano Banana 类 HTTP 图像服务：

@@ -13,5 +13,11 @@ smoke:
 workflow:
 	. .venv/bin/activate && python scripts/run_daily_workflow.py
 
+image-mock:
+	. .venv/bin/activate && python scripts/test_image_provider.py --provider mock
+
+image-openai-dry:
+	. .venv/bin/activate && python scripts/test_image_provider.py --provider openai
+
 check:
 	. .venv/bin/activate && python -m py_compile app/*.py scripts/*.py && pytest -q

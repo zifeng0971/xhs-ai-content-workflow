@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     nano_banana_api_key: str = Field(default="", alias="NANO_BANANA_API_KEY")
     nano_banana_base_url: str = Field(default="", alias="NANO_BANANA_BASE_URL")
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
-    openai_image_model: str = Field(default="gpt-image-1", alias="OPENAI_IMAGE_MODEL")
+    openai_image_model: str = Field(default="gpt-image-2", alias="OPENAI_IMAGE_MODEL")
 
     font_path: str = Field(default="", alias="FONT_PATH")
     local_storage_dir: str = Field(default="storage", alias="LOCAL_STORAGE_DIR")
