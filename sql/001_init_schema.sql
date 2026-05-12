@@ -70,18 +70,45 @@ create table if not exists posts (
 
 create table if not exists metrics (
   id uuid primary key default gen_random_uuid(),
+  content_id text,
   content_package_id uuid references content_packages(id) on delete set null,
   post_id uuid references posts(id) on delete set null,
+  external_post_id text,
+  time_window text default '24h',
   views integer default 0,
   likes integer default 0,
+  saves integer default 0,
   collects integer default 0,
   comments integer default 0,
   shares integer default 0,
+  follows integer default 0,
+  payment_clicks integer default 0,
+  orders integer default 0,
   conversions integer default 0,
+  revenue numeric default 0,
+  like_rate numeric default 0,
+  save_rate numeric default 0,
+  comment_rate numeric default 0,
+  order_rate numeric default 0,
+  follow_rate numeric default 0,
   content_score numeric default 0,
   source text default 'manual',
   created_at timestamptz default now()
 );
+
+alter table metrics add column if not exists content_id text;
+alter table metrics add column if not exists external_post_id text;
+alter table metrics add column if not exists time_window text default '24h';
+alter table metrics add column if not exists saves integer default 0;
+alter table metrics add column if not exists follows integer default 0;
+alter table metrics add column if not exists payment_clicks integer default 0;
+alter table metrics add column if not exists orders integer default 0;
+alter table metrics add column if not exists revenue numeric default 0;
+alter table metrics add column if not exists like_rate numeric default 0;
+alter table metrics add column if not exists save_rate numeric default 0;
+alter table metrics add column if not exists comment_rate numeric default 0;
+alter table metrics add column if not exists order_rate numeric default 0;
+alter table metrics add column if not exists follow_rate numeric default 0;
 
 create table if not exists strategy_memory (
   id uuid primary key default gen_random_uuid(),

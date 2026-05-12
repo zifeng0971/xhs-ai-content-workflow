@@ -90,3 +90,16 @@ def api_run_daily_workflow() -> dict[str, Any]:
         "auto_publish": False,
     }
     return _ok(summary)
+
+
+@app.post("/workflow/run-feedback-loop")
+def api_run_feedback_loop(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    result = review_strategy(limit)
+    return _ok(
+        {
+            "metrics_count": result.get("metrics_count", 0),
+            "strategy_memory_created": result.get("strategy_memory_created", 0),
+            "next_topics_created": result.get("next_topics_created", 0),
+            "review": result.get("review", {}),
+        }
+    )

@@ -51,6 +51,8 @@ make test
 make check
 make smoke
 make workflow
+make seed-metrics
+make feedback
 make image-mock
 make image-openai-dry
 ```
@@ -61,6 +63,8 @@ make image-openai-dry
 - `make check`：运行 `py_compile` 和 pytest。
 - `make smoke`：运行本机 API smoke test。
 - `make workflow`：模拟 n8n daily pipeline，只调用 `/health`、`/workflow/run-daily`、`/publish-packages/ready`。
+- `make seed-metrics`：通过 API 插入本机 mock metrics。
+- `make feedback`：运行 daily workflow，并追加 feedback loop。
 - `make image-mock`：使用 mock provider 生成本地测试图。
 - `make image-openai-dry`：初始化 OpenAI image provider，但不调用真实外部 API。
 
@@ -242,6 +246,50 @@ IMAGE_PROVIDER=openai python scripts/test_image_provider.py --provider openai --
 
 不要把 `OPENAI_API_KEY` 写入代码、README、SQL、测试、日志或 Git 提交。
 
+## v0.6 Metrics + Strategy Memory
+
+v0.6 增加数据闭环：
+
+```text
+metrics
+↓
+content_score
+↓
+strategy_memory
+↓
+next_topics
+↓
+topic/content generation strategy context
+```
+
+插入 mock metrics：
+
+```bash
+# 终端 1
+make run
+
+# 终端 2
+make seed-metrics
+```
+
+运行 feedback loop：
+
+```bash
+# 终端 1
+make run
+
+# 终端 2
+make feedback
+```
+
+`POST /metrics/insert` 会计算 `like_rate`、`save_rate`、`comment_rate`、`order_rate`、`follow_rate` 和 `content_score`。`POST /strategy/review` 会把高分标题模式、避用词、prompt 更新、winning/losing topics 写入 `strategy_memory`，并把 `next_topics` 写入 `topics`。
+
+下一轮 topic/content generation 会读取最近的 `strategy_memory`，把高分 title pattern、avoid words、prompt updates 和 winning topics 作为短上下文加入生成请求。没有 strategy memory 时会正常运行。
+
+这是项目核心壁垒：内容不是一次性生成，而是让真实表现数据反向影响选题、标题和结果风格。
+
+当前 strategy reviewer 是 mock 规则版本，只基于可用 metrics 和内容字段做结构化复盘。未来接 Gemini 时，应通过 Provider 层接入，不要把 Gemini SDK 直接写进 service。
+
 ## GitHub 初次提交建议
 
 当前仓库不自动添加远程、不自动 push。首次提交前建议：
@@ -273,6 +321,7 @@ grep -R "sk-" . --exclude-dir=.git --exclude=.env --exclude-dir=.venv
 - `POST /metrics/insert`
 - `POST /strategy/review`
 - `POST /workflow/run-daily`
+- `POST /workflow/run-feedback-loop`
 
 保留 v0.1 API：
 

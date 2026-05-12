@@ -13,6 +13,12 @@ smoke:
 workflow:
 	. .venv/bin/activate && python scripts/run_daily_workflow.py
 
+seed-metrics:
+	. .venv/bin/activate && python scripts/seed_mock_metrics.py
+
+feedback:
+	. .venv/bin/activate && python scripts/run_daily_workflow.py --with-feedback
+
 image-mock:
 	. .venv/bin/activate && python scripts/test_image_provider.py --provider mock
 

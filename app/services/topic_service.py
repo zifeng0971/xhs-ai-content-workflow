@@ -6,12 +6,15 @@ from typing import Any, Optional
 from app.db import insert_rows, select_rows, update_row
 from app.models import TopicGenerationResult
 from app.providers.llm_base import LLMProvider
+from app.services.strategy_service import format_strategy_context, get_strategy_context
 
 PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 
 def generate_topics_from_hotspots(llm: LLMProvider, limit: int = 5) -> dict[str, Any]:
     system_prompt = (PROMPT_DIR / "topic_generation.md").read_text(encoding="utf-8")
+    strategy_text = format_strategy_context(get_strategy_context(limit=20))
+    strategy_context_used = bool(strategy_text)
     hotspots = select_rows("hotspots", filters={"status": "eq.new"}, limit=limit)
     errors: list[dict[str, Any]] = []
     created_count = 0
@@ -22,7 +25,8 @@ def generate_topics_from_hotspots(llm: LLMProvider, limit: int = 5) -> dict[str,
             f"热点关键词：{hotspot.get('keyword')}\n"
             f"来源：{hotspot.get('source') or 'unknown'}\n"
             f"原始标题：{hotspot.get('raw_title') or ''}\n"
-            f"原始文本：{hotspot.get('raw_text') or ''}"
+            f"原始文本：{hotspot.get('raw_text') or ''}\n"
+            f"{strategy_text}"
         )
         try:
             result = TopicGenerationResult.model_validate(llm.generate_json(system_prompt, user_prompt, 0.65))
@@ -44,7 +48,12 @@ def generate_topics_from_hotspots(llm: LLMProvider, limit: int = 5) -> dict[str,
         except Exception as exc:
             errors.append({"hotspot_id": hotspot.get("id"), "error": str(exc)})
 
-    return {"processed": processed_count, "created": created_count, "errors": errors}
+    return {
+        "processed": processed_count,
+        "created": created_count,
+        "strategy_context_used": strategy_context_used,
+        "errors": errors,
+    }
 
 
 def insert_next_topics(topics: list[dict[str, Any]], hotspot_id: Optional[str] = None) -> int:

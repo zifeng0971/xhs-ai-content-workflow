@@ -4,16 +4,26 @@
 
 输出严格 JSON：
 {
-  "summary": "",
-  "winning_patterns": [],
-  "risk_notes": [],
-  "next_topics": [
+  "winning_topics": [
     {
-      "topic_name": "",
-      "target_user": "",
-      "test_type": "",
-      "topic_score": 0,
-      "conversion_potential": 0
+      "topic": "",
+      "reason": "",
+      "evidence": {}
     }
-  ]
+  ],
+  "losing_topics": [
+    {
+      "topic": "",
+      "reason": "",
+      "evidence": {}
+    }
+  ],
+  "winning_title_patterns": [],
+  "avoid_words": [],
+  "next_topics": [],
+  "prompt_updates": {
+    "title_style": "",
+    "result_style": "",
+    "risk_control": ""
+  }
 }

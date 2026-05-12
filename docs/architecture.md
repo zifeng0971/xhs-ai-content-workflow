@@ -41,3 +41,29 @@ PIL/template code remains responsible for Chinese text layout. Image models shou
 Routes in `app/main.py` should stay thin. Business behavior belongs in `app/services`.
 
 `/workflow/run-daily` runs generation, review, and asset creation, but never publishes automatically.
+
+## Feedback Loop
+
+```mermaid
+flowchart TD
+  A["metrics insert"] --> B["rate calculation"]
+  B --> C["content_score"]
+  C --> D["strategy review"]
+  D --> E["strategy_memory"]
+  D --> F["next_topics"]
+  E --> G["strategy context"]
+  F --> H["topics ready_to_generate"]
+  G --> I["topic/content generation prompts"]
+```
+
+`metrics_service` calculates engagement and conversion rates, then stores `content_score`. `strategy_service` reads recent metrics, posts, and content packages, creates structured strategy memory, and writes next topics back to the `topics` table.
+
+Strategy memory types:
+
+- `title_pattern`: high-performing title or hook pattern.
+- `avoid_word`: words or framing to avoid; stored with negative score.
+- `prompt_update`: compact prompt guidance for future generation.
+- `winning_topic`: topic direction supported by performance evidence.
+- `losing_topic`: topic direction to treat cautiously; stored with negative score.
+
+Topic and content generation read recent strategy memory through `get_strategy_context()`. The context is intentionally short so prompts stay stable and do not become a long report.

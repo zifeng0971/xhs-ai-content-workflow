@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class TestQuestion(BaseModel):
@@ -64,12 +64,27 @@ class WorkflowResponse(BaseModel):
 
 
 class MetricsInsertRequest(BaseModel):
+    content_id: Optional[str] = None
     content_package_id: Optional[str] = None
     post_id: Optional[str] = None
+    time_window: str = "24h"
     views: int = 0
     likes: int = 0
+    saves: int = 0
+    follows: int = 0
+    payment_clicks: int = 0
+    orders: int = 0
+    revenue: float = 0
     collects: int = 0
     comments: int = 0
     shares: int = 0
     conversions: int = 0
     source: str = "manual"
+
+    @model_validator(mode="after")
+    def validate_identity(self) -> "MetricsInsertRequest":
+        if not self.post_id and not self.content_id and not self.content_package_id:
+            raise ValueError("post_id or content_id is required.")
+        if self.views < 0:
+            raise ValueError("views cannot be negative.")
+        return self

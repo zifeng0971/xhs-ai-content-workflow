@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import argparse
 from typing import Any
 
 import requests
@@ -70,11 +71,17 @@ def call(step_name: str, method: str, path: str) -> dict[str, Any]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Simulate the n8n daily workflow contract.")
+    parser.add_argument("--with-feedback", action="store_true", help="Also run the metrics strategy feedback loop.")
+    args = parser.parse_args()
+
     steps = [
         ("health", "GET", "/health"),
         ("daily workflow", "POST", "/workflow/run-daily"),
         ("ready publish packages", "GET", "/publish-packages/ready?limit=5"),
     ]
+    if args.with_feedback:
+        steps.append(("feedback loop", "POST", "/workflow/run-feedback-loop"))
     for step_name, method, path in steps:
         call(step_name, method, path)
     print("\nDaily workflow contract completed.")
