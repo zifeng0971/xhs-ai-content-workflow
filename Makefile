@@ -19,6 +19,13 @@ seed-metrics:
 feedback:
 	. .venv/bin/activate && python scripts/run_daily_workflow.py --with-feedback
 
+demo:
+	. .venv/bin/activate && python scripts/seed_demo_data.py
+
+dashboard:
+	@echo "Start API with: make run"
+	@echo "Then open: http://localhost:8000/dashboard"
+
 image-mock:
 	. .venv/bin/activate && python scripts/test_image_provider.py --provider mock
 

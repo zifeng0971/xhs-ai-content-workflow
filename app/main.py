@@ -4,13 +4,19 @@ from typing import Any
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.models import MetricsInsertRequest, SeedHotspotsRequest
 from app.providers.deepseek import DeepSeekProvider
 from app.responses import failure, success
 from app.services.asset_service import generate_cover_assets
 from app.services.content_service import generate_content_packages
+from app.services.dashboard_service import (
+    get_dashboard_summary,
+    get_ready_packages,
+    get_strategy_memory,
+    render_dashboard_html,
+)
 from app.services.hotspot_service import seed_hotspots
 from app.services.metrics_service import insert_metrics
 from app.services.publish_service import get_ready_publish_packages
@@ -38,6 +44,26 @@ def _ok(data: Any = None) -> dict[str, Any]:
 @app.get("/health")
 def health() -> dict[str, Any]:
     return _ok({"status": "ok"})
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard_page() -> HTMLResponse:
+    return HTMLResponse(render_dashboard_html())
+
+
+@app.get("/dashboard/summary")
+def api_dashboard_summary() -> dict[str, Any]:
+    return _ok(get_dashboard_summary())
+
+
+@app.get("/dashboard/strategy-memory")
+def api_dashboard_strategy_memory(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return _ok(get_strategy_memory(limit))
+
+
+@app.get("/dashboard/ready-packages")
+def api_dashboard_ready_packages(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    return _ok(get_ready_packages(limit))
 
 
 @app.post("/hotspots/seed")

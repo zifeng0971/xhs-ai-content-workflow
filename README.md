@@ -1,6 +1,6 @@
 # xhs-ai-content-workflow
 
-API-first AI 内容自动化工作流，用于“小红书类心理测试内容”的生产闭环。v0.4 固定 n8n workflow JSON 契约，同时继续保持本机真实可运行、Provider 可替换、数据库状态驱动、n8n 只负责调度的后端架构。
+API-first AI 内容自动化工作流，用于“小红书类心理测试内容”的生产闭环：从热点、选题、内容、视觉资产、人工发布包，到 metrics 和 strategy_memory 反向驱动下一轮生成。
 
 当前不会做小红书自动发布。原因是自动发布涉及平台规则、账号风控、人工审核和合规责任，当前版本只输出人工发布包，由人确认后再发布。
 
@@ -53,6 +53,8 @@ make smoke
 make workflow
 make seed-metrics
 make feedback
+make demo
+make dashboard
 make image-mock
 make image-openai-dry
 ```
@@ -65,6 +67,8 @@ make image-openai-dry
 - `make workflow`：模拟 n8n daily pipeline，只调用 `/health`、`/workflow/run-daily`、`/publish-packages/ready`。
 - `make seed-metrics`：通过 API 插入本机 mock metrics。
 - `make feedback`：运行 daily workflow，并追加 feedback loop。
+- `make demo`：通过 API 生成一组 dashboard 展示数据。
+- `make dashboard`：打印本地 dashboard 打开方式。
 - `make image-mock`：使用 mock provider 生成本地测试图。
 - `make image-openai-dry`：初始化 OpenAI image provider，但不调用真实外部 API。
 
@@ -210,6 +214,45 @@ v0.4 仍然使用 mock 图像 provider，目的是固定调度契约时不被真
 
 v0.4 仍不接小红书自动发布。人工审核和手动发布是当前合规边界，后端只提供 ready publish package。
 
+## Local Dashboard
+
+本地展示页面：
+
+```text
+http://localhost:8000/dashboard
+```
+
+Dashboard 展示：
+
+- 表计数：hotspots、topics、content_packages、assets、posts、metrics、strategy_memory
+- ready publish packages
+- latest metrics
+- strategy memory
+- next topics
+- API links 和 demo command hints
+
+这是 local demo dashboard，不建议公网裸露；部署时应加鉴权。
+
+Demo 运行：
+
+```bash
+# 终端 1
+make run
+
+# 终端 2
+make demo
+
+# 浏览器
+open http://localhost:8000/dashboard
+```
+
+如果没有 DeepSeek/Supabase 完整配置，可以先运行：
+
+```bash
+source .venv/bin/activate
+python scripts/seed_demo_data.py --skip-llm
+```
+
 ## v0.5 OpenAI Image Provider
 
 OpenAI Image Provider 已接入真实实现，但本机测试仍默认推荐：
@@ -289,6 +332,12 @@ make feedback
 这是项目核心壁垒：内容不是一次性生成，而是让真实表现数据反向影响选题、标题和结果风格。
 
 当前 strategy reviewer 是 mock 规则版本，只基于可用 metrics 和内容字段做结构化复盘。未来接 Gemini 时，应通过 Provider 层接入，不要把 Gemini SDK 直接写进 service。
+
+## Roadmap
+
+- v0.8：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
+- v0.9：Nano Banana Provider，作为图像 provider 的成本/效果备选。
+- v1.0：Hosted dashboard、auth、deployment、对象存储和生产环境配置。
 
 ## GitHub 初次提交建议
 
