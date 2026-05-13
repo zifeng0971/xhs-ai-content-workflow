@@ -57,6 +57,8 @@ make demo
 make dashboard
 make image-mock
 make image-openai-dry
+make storage-local
+make storage-supabase-dry
 ```
 
 - `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
@@ -71,6 +73,8 @@ make image-openai-dry
 - `make dashboard`：打印本地 dashboard 打开方式。
 - `make image-mock`：使用 mock provider 生成本地测试图。
 - `make image-openai-dry`：初始化 OpenAI image provider，但不调用真实外部 API。
+- `make storage-local`：测试本地 storage provider。
+- `make storage-supabase-dry`：初始化 Supabase storage provider，但不真实上传。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -335,9 +339,45 @@ make feedback
 
 ## Roadmap
 
-- v0.8：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
-- v0.9：Nano Banana Provider，作为图像 provider 的成本/效果备选。
-- v1.0：Hosted dashboard、auth、deployment、对象存储和生产环境配置。
+- v0.9：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
+- v1.0：Nano Banana Provider，作为图像 provider 的成本/效果备选。
+- v1.1：Hosted dashboard、auth、部署实测和生产运维加固。
+
+## v0.8 Storage + Deployment
+
+Storage Provider:
+
+- `STORAGE_PROVIDER=local`：默认，本地资产保存到 `LOCAL_STORAGE_DIR`，并通过 `/storage/...` 在 dashboard 和发布包中展示。
+- `STORAGE_PROVIDER=supabase`：上传到 Supabase Storage，返回远程 public URL。需要配置 `SUPABASE_STORAGE_BUCKET`。
+
+本地测试：
+
+```bash
+make storage-local
+make storage-supabase-dry
+```
+
+真实 Supabase 上传需要手动显式执行：
+
+```bash
+source .venv/bin/activate
+STORAGE_PROVIDER=supabase python scripts/test_storage_provider.py --provider supabase --yes-upload
+```
+
+Docker:
+
+```bash
+docker build -t xhs-ai-content-workflow .
+docker run --rm -p 8000:8000 -e IMAGE_PROVIDER=mock -e STORAGE_PROVIDER=local xhs-ai-content-workflow
+```
+
+部署说明见 `docs/deployment.md`。
+
+资产路径流转：
+
+```text
+image provider -> PIL template -> storage provider -> assets.image_url -> dashboard / publish package
+```
 
 ## GitHub 初次提交建议
 

@@ -58,7 +58,7 @@ def render_dashboard_html() -> str:
     latest_metrics = _render_list(summary["latest_metrics"], ["content_id", "views", "likes", "saves", "orders", "content_score"])
     strategy_memory = _render_list(summary["latest_strategy_memory"], ["strategy_type", "content", "score", "created_at"])
     next_topics = _render_list(summary["next_topics"], ["id", "topic_name", "test_type", "status", "topic_score"])
-    ready_packages = _render_list(get_ready_packages(limit=5), ["content_package_id", "title", "manual_publish_required"])
+    ready_packages = _render_list(get_ready_packages(limit=5), ["content_package_id", "title", "asset_urls", "manual_publish_required"])
 
     return f"""
 <!doctype html>

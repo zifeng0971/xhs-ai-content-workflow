@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
+    supabase_storage_bucket: str = Field(default="", alias="SUPABASE_STORAGE_BUCKET")
 
     deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
     deepseek_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
@@ -30,6 +31,7 @@ class Settings(BaseSettings):
     openai_image_model: str = Field(default="gpt-image-2", alias="OPENAI_IMAGE_MODEL")
 
     font_path: str = Field(default="", alias="FONT_PATH")
+    storage_provider: str = Field(default="local", alias="STORAGE_PROVIDER")
     local_storage_dir: str = Field(default="storage", alias="LOCAL_STORAGE_DIR")
 
     def require_supabase(self) -> None:
@@ -48,6 +50,17 @@ class Settings(BaseSettings):
     def require_openai_image(self) -> None:
         if not self.openai_api_key:
             raise RuntimeError("Missing OPENAI_API_KEY. Use IMAGE_PROVIDER=mock locally or configure the key.")
+
+    def require_supabase_storage(self) -> None:
+        missing = []
+        if not self.supabase_url:
+            missing.append("SUPABASE_URL")
+        if not self.supabase_service_role_key:
+            missing.append("SUPABASE_SERVICE_ROLE_KEY")
+        if not self.supabase_storage_bucket:
+            missing.append("SUPABASE_STORAGE_BUCKET")
+        if missing:
+            raise RuntimeError(f"Missing required Supabase Storage config: {', '.join(missing)}")
 
     def require_nano_banana(self) -> None:
         missing = []

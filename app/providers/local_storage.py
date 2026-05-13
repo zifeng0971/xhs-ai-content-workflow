@@ -14,8 +14,11 @@ class LocalStorageProvider(StorageProvider):
 
     def save_file(self, local_path: str, key: str) -> str:
         root = Path(self.settings.local_storage_dir)
-        destination = root / key
+        safe_key = key.lstrip("/")
+        destination = root / safe_key
+        if ".." in Path(safe_key).parts:
+            raise RuntimeError("Storage key cannot contain parent directory traversal.")
         destination.parent.mkdir(parents=True, exist_ok=True)
         if Path(local_path).resolve() != destination.resolve():
             shutil.copyfile(local_path, destination)
-        return str(destination)
+        return f"/storage/{safe_key}"

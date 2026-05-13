@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from typing import Any
+from pathlib import Path
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.models import MetricsInsertRequest, SeedHotspotsRequest
 from app.providers.deepseek import DeepSeekProvider
@@ -25,6 +27,8 @@ from app.services.strategy_service import review_strategy
 from app.services.topic_service import generate_topics_from_hotspots
 
 app = FastAPI(title="xhs-ai-content-workflow", version="0.2.0")
+Path("storage").mkdir(exist_ok=True)
+app.mount("/storage", StaticFiles(directory="storage"), name="storage")
 
 
 @app.exception_handler(Exception)

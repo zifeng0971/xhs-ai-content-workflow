@@ -101,3 +101,27 @@ The system creates ready publish packages, but does not publish to Xiaohongshu a
 ## Why Dashboard Before Gemini
 
 The dashboard makes the feedback loop observable before adding a real strategy model. This keeps provider changes measurable: once Gemini is added, the team can compare strategy memory, next topics, and content scores against the existing mock baseline.
+
+## Storage Layer
+
+```mermaid
+flowchart LR
+  A["image provider"] --> B["PIL template renderer"]
+  B --> C["storage provider"]
+  C --> D["assets.image_url"]
+  D --> E["dashboard"]
+  D --> F["publish package"]
+```
+
+Storage providers:
+
+- `local`: saves files under `LOCAL_STORAGE_DIR` and returns `/storage/...` paths served by FastAPI.
+- `supabase`: uploads files to `SUPABASE_STORAGE_BUCKET` and returns a public object URL.
+
+The storage provider is selected by `STORAGE_PROVIDER`. Local remains the default for development and demo flows.
+
+## Deployment Layer
+
+The Dockerfile runs the same FastAPI app with Python 3.11 and `uvicorn app.main:app --host 0.0.0.0 --port 8000`. `.env`, `.venv`, `.git`, generated storage files, caches, and logs are excluded by `.dockerignore`.
+
+Hosted deployments should prefer Supabase Storage or another persistent object store, because local container files may disappear on restart.

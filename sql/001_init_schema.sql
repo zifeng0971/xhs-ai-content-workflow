@@ -51,11 +51,14 @@ create table if not exists assets (
   asset_type text not null,
   provider text,
   prompt text,
+  image_url text,
   local_path text,
   remote_url text,
   status text default 'created',
   created_at timestamptz default now()
 );
+
+alter table assets add column if not exists image_url text;
 
 create table if not exists posts (
   id uuid primary key default gen_random_uuid(),

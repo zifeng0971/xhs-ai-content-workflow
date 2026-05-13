@@ -6,6 +6,5 @@ __pycache__/
 *.pyc
 *.log
 .DS_Store
-storage/
 storage/*
 !storage/.gitkeep

@@ -15,6 +15,11 @@ def get_ready_publish_packages(limit: int = 5) -> list[dict[str, Any]]:
 
 
 def build_publish_package(package: dict[str, Any], assets: list[dict[str, Any]]) -> dict[str, Any]:
+    asset_urls = [
+        asset.get("image_url") or asset.get("remote_url") or asset.get("local_path")
+        for asset in assets
+        if asset.get("image_url") or asset.get("remote_url") or asset.get("local_path")
+    ]
     return {
         "content_package_id": package.get("id"),
         "title": package.get("title"),
@@ -22,5 +27,6 @@ def build_publish_package(package: dict[str, Any], assets: list[dict[str, Any]])
         "hashtags": package.get("hashtags"),
         "cta": package.get("cta"),
         "assets": assets,
+        "asset_urls": asset_urls,
         "manual_publish_required": True,
     }

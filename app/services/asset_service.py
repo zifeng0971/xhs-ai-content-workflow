@@ -11,10 +11,10 @@ from PIL import Image, ImageDraw, ImageFont
 from app.config import get_settings
 from app.db import insert_rows, select_rows, update_row
 from app.providers.image_base import ImageProvider
-from app.providers.local_storage import LocalStorageProvider
 from app.providers.mock_image import MockImageProvider
 from app.providers.nano_banana import NanoBananaProvider
 from app.providers.openai_image import OpenAIImageProvider
+from app.providers.storage_factory import get_storage_provider
 from app.providers.storage_base import StorageProvider
 
 
@@ -80,7 +80,7 @@ def generate_cover_assets(
 ) -> dict[str, Any]:
     settings = get_settings()
     image_provider = image_provider or get_image_provider()
-    storage_provider = storage_provider or LocalStorageProvider(settings)
+    storage_provider = storage_provider or get_storage_provider()
     packages = select_rows("content_packages", filters={"status": "eq.approved_for_asset"}, limit=limit)
     errors: list[dict[str, Any]] = []
     created_count = 0
@@ -99,7 +99,7 @@ def generate_cover_assets(
             prompt = f"小红书心理测试封面背景，柔和、干净、适合文字排版：{main_title}"
             image_provider.generate_background(prompt, str(background_path))
             create_cover_image(str(background_path), str(output_path), main_title, subtitle)
-            stored_path = storage_provider.save_file(str(output_path), f"covers/{asset_id}.png")
+            image_url = storage_provider.save_file(str(output_path), f"covers/{asset_id}.png")
             insert_rows(
                 "assets",
                 [
@@ -109,7 +109,9 @@ def generate_cover_assets(
                         "asset_type": "cover",
                         "provider": settings.image_provider,
                         "prompt": prompt,
-                        "local_path": stored_path,
+                        "local_path": image_url if image_url.startswith("/storage/") else None,
+                        "remote_url": image_url if image_url.startswith("http") else None,
+                        "image_url": image_url,
                         "status": "created",
                     }
                 ],

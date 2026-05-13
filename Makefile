@@ -32,5 +32,11 @@ image-mock:
 image-openai-dry:
 	. .venv/bin/activate && python scripts/test_image_provider.py --provider openai
 
+storage-local:
+	. .venv/bin/activate && python scripts/test_storage_provider.py --provider local
+
+storage-supabase-dry:
+	. .venv/bin/activate && python scripts/test_storage_provider.py --provider supabase
+
 check:
 	. .venv/bin/activate && python -m py_compile app/*.py scripts/*.py && pytest -q
