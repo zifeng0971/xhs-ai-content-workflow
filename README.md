@@ -339,9 +339,9 @@ make feedback
 
 ## Roadmap
 
-- v0.9：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
-- v1.0：Nano Banana Provider，作为图像 provider 的成本/效果备选。
-- v1.1：Hosted dashboard、auth、部署实测和生产运维加固。
+- v1.0：部署到 Render/Railway/Fly.io 并做真实环境 smoke test。
+- v1.1：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
+- v1.2：Dashboard auth、访问控制和生产运维加固。
 
 ## v0.8 Storage + Deployment
 
@@ -378,6 +378,38 @@ docker run --rm -p 8000:8000 -e IMAGE_PROVIDER=mock -e STORAGE_PROVIDER=local xh
 ```text
 image provider -> PIL template -> storage provider -> assets.image_url -> dashboard / publish package
 ```
+
+## v0.9 Deployment Readiness
+
+新增部署前/部署后检查能力：
+
+- `GET /config/check?mode=local`
+- `GET /config/check?mode=production`
+- `GET /config/check?mode=storage-supabase`
+- `GET /config/check?mode=image-openai`
+
+这些接口只返回变量是否缺失、当前 provider 名称和风险 warning，不返回任何 secret 值。
+
+部署 smoke test：
+
+```bash
+# 本机或本地容器
+make deploy-check
+
+# 远程部署后
+APP_BASE_URL=https://your-app.example.com make deploy-check-prod
+```
+
+Docker:
+
+```bash
+docker build -t xhs-ai-content-workflow .
+docker run --rm -p 8000:8000 --env-file .env.production.example xhs-ai-content-workflow
+```
+
+`.env.production.example` 只包含 placeholder。真实部署时请在 Railway/Render/Fly.io 等平台的 secret/env 面板中配置真实值，不要提交 `.env`。
+
+v0.9 不会调用 DeepSeek、Gemini、OpenAI Image，也不会上传 Supabase Storage；`scripts/deployment_smoke_test.py` 只做只读健康检查。
 
 ## GitHub 初次提交建议
 

@@ -38,5 +38,11 @@ storage-local:
 storage-supabase-dry:
 	. .venv/bin/activate && python scripts/test_storage_provider.py --provider supabase
 
+deploy-check:
+	. .venv/bin/activate && python scripts/deployment_smoke_test.py --mode local
+
+deploy-check-prod:
+	. .venv/bin/activate && python scripts/deployment_smoke_test.py --mode production
+
 check:
 	. .venv/bin/activate && python -m py_compile app/*.py scripts/*.py && pytest -q

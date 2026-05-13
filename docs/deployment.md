@@ -19,6 +19,14 @@ docker run --rm -p 8000:8000 \
 
 Do not bake `.env` into the image. Pass environment variables through your hosting platform.
 
+You can also test the container shape with the example production template:
+
+```bash
+docker run --rm --env-file .env.production.example -p 8000:8000 xhs-ai-content-workflow
+```
+
+`.env.production.example` contains placeholders only. It is useful for checking required variable names, not for connecting to real services. Configure real values as platform secrets.
+
 ## Environment Variables
 
 Required for full workflow:
@@ -41,6 +49,14 @@ Optional providers:
 
 Run `sql/001_init_schema.sql` in Supabase SQL Editor before using the workflow. `sql/002_seed_dev_data.sql` is optional development seed data.
 
+Recommended order:
+
+1. Create a Supabase project.
+2. Open SQL Editor.
+3. Run `sql/001_init_schema.sql`.
+4. Optionally run `sql/002_seed_dev_data.sql` for development data.
+5. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as deployment secrets.
+
 ## Storage Provider
 
 Local:
@@ -59,17 +75,31 @@ SUPABASE_STORAGE_BUCKET=your-bucket-name
 
 The app does not create buckets automatically. Create the bucket in Supabase first and decide whether it is public. The provider returns a public object URL.
 
+Bucket preparation:
+
+1. Create a bucket in Supabase Storage.
+2. Set `SUPABASE_STORAGE_BUCKET` to that bucket name.
+3. Use `STORAGE_PROVIDER=supabase` for deployed environments.
+4. If the bucket is private, adapt the provider to return signed URLs before exposing assets publicly.
+
 ## Railway / Render / Fly.io
 
-- Use Python 3.11 or the provided Dockerfile.
-- Set env vars in the platform dashboard.
-- Mount persistent storage only if using `STORAGE_PROVIDER=local`.
-- Prefer `STORAGE_PROVIDER=supabase` for hosted deployments so generated assets survive container restarts.
-- Configure health checks against `/health`.
+General steps:
+
+1. Connect the Git repository or upload the Docker image.
+2. Use Python 3.11 or the provided Dockerfile.
+3. Set env vars in the platform dashboard; do not upload `.env`.
+4. Run the Supabase schema before starting workflow endpoints.
+5. Mount persistent storage only if using `STORAGE_PROVIDER=local`.
+6. Prefer `STORAGE_PROVIDER=supabase` for hosted deployments so generated assets survive container restarts.
+7. Configure health checks against `/health`.
+8. After deploy, run `APP_BASE_URL=https://your-app.example.com make deploy-check-prod`.
 
 ## Dashboard Exposure
 
 `/dashboard` is a local demo dashboard. Do not expose it publicly without authentication, rate limits, and access controls.
+
+Use `/config/check?mode=production` to verify deployment configuration without returning secret values. It reports missing variable names and warnings such as local storage or mock image provider in production.
 
 ## n8n Remote Calls
 
@@ -96,6 +126,29 @@ Expected:
 ```json
 {"ok": true, "data": {"status": "ok"}, "error": null}
 ```
+
+## Deployment Smoke Test
+
+The deployment smoke test is read-only. It does not generate content, call LLMs, call image APIs, upload files, or write database rows.
+
+Local:
+
+```bash
+make deploy-check
+```
+
+Remote production target:
+
+```bash
+APP_BASE_URL=https://your-app.example.com make deploy-check-prod
+```
+
+It calls:
+
+- `GET /health`
+- `GET /config/check?mode=local|production`
+- `GET /dashboard/summary`
+- `GET /publish-packages/ready?limit=1`
 
 ## Troubleshooting
 

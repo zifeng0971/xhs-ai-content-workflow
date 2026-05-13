@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.config_validation import validate_runtime_config
 from app.models import MetricsInsertRequest, SeedHotspotsRequest
 from app.providers.deepseek import DeepSeekProvider
 from app.responses import failure, success
@@ -48,6 +49,11 @@ def _ok(data: Any = None) -> dict[str, Any]:
 @app.get("/health")
 def health() -> dict[str, Any]:
     return _ok({"status": "ok"})
+
+
+@app.get("/config/check")
+def config_check(mode: str = Query(default="local", pattern="^(local|production|storage-supabase|image-openai)$")) -> dict[str, Any]:
+    return _ok(validate_runtime_config(mode))
 
 
 @app.get("/dashboard", response_class=HTMLResponse)

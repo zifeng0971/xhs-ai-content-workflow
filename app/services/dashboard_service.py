@@ -3,6 +3,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
+from app.config_validation import validate_runtime_config
 from app.db import select_rows
 from app.services.publish_service import get_ready_publish_packages
 
@@ -49,6 +50,15 @@ def _render_list(items: list[dict[str, Any]], fields: list[str]) -> str:
 
 def render_dashboard_html() -> str:
     summary = get_dashboard_summary()
+    config = validate_runtime_config("local")
+    provider_cards = "".join(
+        f"<div class='card'><span>{escape(name)}</span><strong>{escape(str(value))}</strong></div>"
+        for name, value in {
+            "app_env": config["app_env"],
+            "storage": config["enabled_providers"]["storage"],
+            "image": config["enabled_providers"]["image"],
+        }.items()
+    )
     counts = summary["counts"]
     count_cards = "".join(
         f"<div class='card'><span>{escape(name)}</span><strong>{value}</strong></div>"
@@ -91,6 +101,9 @@ def render_dashboard_html() -> str:
     <div>Local demo dashboard. Do not expose publicly without auth.</div>
   </header>
   <main>
+    <h2>Deployment Status</h2>
+    <section class="grid">{provider_cards}</section>
+    <p class="muted">Config check: <a href="/config/check?mode=local">local</a> · <a href="/config/check?mode=production">production</a>. Local dashboard should not be publicly exposed without auth.</p>
     <section class="grid">{count_cards}</section>
     <p class="muted">Ready packages: <strong>{summary["ready_publish_packages_count"]}</strong> · Next topics: <strong>{summary["next_topics_count"]}</strong></p>
     <h2>Ready Publish Packages</h2>{ready_packages}
