@@ -61,6 +61,8 @@ make storage-local
 make storage-supabase-dry
 make hotspots-mock
 make hotspots-apify-dry
+make hotspots-aggregate-mock
+make hotspots-aggregate-dry
 ```
 
 - `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
@@ -79,6 +81,8 @@ make hotspots-apify-dry
 - `make storage-supabase-dry`：初始化 Supabase storage provider，但不真实上传。
 - `make hotspots-mock`：测试 mock hotspot provider，不调用外部 API。
 - `make hotspots-apify-dry`：初始化 Apify hotspot provider 并检查配置状态，不调用真实 Apify。
+- `make hotspots-aggregate-mock`：dry-run mock 热点聚合和评分，不写库、不调用外部 API。
+- `make hotspots-aggregate-dry`：dry-run mock+apify 聚合，跳过真实 Apify 调用。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -501,6 +505,9 @@ APIFY_ACTOR_ID=
 APIFY_ACTOR_INPUT_JSON={}
 APIFY_DATASET_LIMIT=20
 APIFY_REQUEST_TIMEOUT_SECONDS=120
+HOTSPOT_SOURCE_WEIGHTS_JSON={"mock":1.0,"apify":1.0,"manual":0.8}
+HOTSPOT_MIN_SCORE=0
+HOTSPOT_DEDUPE_SIMILARITY_THRESHOLD=0.85
 ```
 
 Render 环境变量示例：
@@ -543,6 +550,54 @@ n8n/workflow_daily_with_apify_hotspots.json
 详细说明见 `docs/hotspot_collection.md`。不要把 `APIFY_API_TOKEN` 写入 Git、README、SQL、测试或日志。
 
 建议先用公开热榜或公开内容源验证 actor 输出结构，不建议一开始抓需要复杂登录态、强风控或敏感账号权限的平台。
+
+## v1.3 Hotspot Aggregation and Scoring
+
+v1.3 在单源 collection 之后增加多源聚合与 rule-based 评分：
+
+```text
+Apify/mock sources -> aggregation -> hotspots -> topics -> content
+```
+
+`collect` 和 `aggregate` 的区别：
+
+- `POST /hotspots/collect`：单个 provider 采集、清洗、去重后写入。
+- `POST /hotspots/aggregate`：多个 sources 采集、按 keyword 合并、评分、按最低分过滤后写入。
+
+新增 API：
+
+```bash
+curl -X POST "http://localhost:8000/hotspots/aggregate?sources=mock&limit=10"
+curl -X POST "http://localhost:8000/hotspots/aggregate?sources=mock,apify&limit=20&min_score=60"
+curl -X POST "http://localhost:8000/workflow/run-daily?aggregate_hotspots=true&hotspot_sources=mock&hotspot_min_score=50"
+```
+
+评分由四部分组成，不接 LLM：
+
+```text
+final_hotspot_score =
+0.35 * trend_score
++ 0.25 * emotion_score
++ 0.25 * testability_score
++ 0.15 * commercial_score
+```
+
+再乘以 `HOTSPOT_SOURCE_WEIGHTS_JSON` 中的 source weight，并限制到 0-100。当前数据库没有单独的 `final_hotspot_score` 字段，v1.3 暂时把最终分写入 `hotspots.heat_score`，Dashboard 用 `final_hotspot_score` 展示这个 fallback 值。
+
+本地 dry-run：
+
+```bash
+make hotspots-aggregate-mock
+make hotspots-aggregate-dry
+```
+
+n8n 推荐生产增强 workflow：
+
+```text
+n8n/workflow_daily_with_hotspot_aggregation.json
+```
+
+当前 scoring 是可解释的规则分，适合先稳定数据流。后续可以用 Gemini/LLM 做语义质量、内容安全、商业转化潜力的高级评分，但默认仍应保留 rule-based fallback。
 
 ## GitHub 初次提交建议
 

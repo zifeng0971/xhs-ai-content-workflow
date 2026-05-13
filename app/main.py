@@ -21,6 +21,7 @@ from app.services.dashboard_service import (
     get_strategy_memory,
     render_dashboard_html,
 )
+from app.services.hotspot_aggregation_service import aggregate_hotspots as aggregate_hotspots_fn
 from app.services.hotspot_service import seed_hotspots
 from app.services.hotspot_collection_service import collect_hotspots_from_provider
 from app.services.metrics_service import insert_metrics
@@ -100,6 +101,15 @@ def api_collect_hotspots(
     return _ok(collect_hotspots_from_provider(provider, limit))
 
 
+@app.post("/hotspots/aggregate")
+def api_aggregate_hotspots(
+    sources: str = Query(default="mock"),
+    limit: int = Query(default=20, ge=1, le=100),
+    min_score: float | None = Query(default=None, ge=0, le=100),
+) -> dict[str, Any]:
+    return _ok(aggregate_hotspots_fn(sources=sources.split(","), limit=limit, min_score=min_score))
+
+
 @app.post("/topics/generate-from-hotspots")
 def api_generate_topics_from_hotspots(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
     return _ok(generate_topics_from_hotspots(DeepSeekProvider(), limit))
@@ -139,9 +149,17 @@ def api_strategy_review(limit: int = Query(default=20, ge=1, le=100)) -> dict[st
 def api_run_daily_workflow(
     collect_hotspots: bool = Query(default=False),
     hotspot_provider: str = Query(default="mock", pattern="^(mock|apify)$"),
+    aggregate_hotspots: bool = Query(default=False),
+    hotspot_sources: str = Query(default="mock"),
+    hotspot_min_score: float | None = Query(default=50, ge=0, le=100),
 ) -> dict[str, Any]:
     summary = {
-        "hotspot_collection": collect_hotspots_from_provider(hotspot_provider, limit=20) if collect_hotspots else None,
+        "hotspot_aggregation": aggregate_hotspots_fn(hotspot_sources.split(","), 20, hotspot_min_score)
+        if aggregate_hotspots
+        else None,
+        "hotspot_collection": collect_hotspots_from_provider(hotspot_provider, limit=20)
+        if collect_hotspots and not aggregate_hotspots
+        else None,
         "topics": generate_topics_from_hotspots(DeepSeekProvider(), limit=5),
         "content": generate_content_packages(DeepSeekProvider(), limit=3),
         "review": review_content_packages(limit=5),

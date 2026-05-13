@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     apify_actor_input_json: str = Field(default="{}", alias="APIFY_ACTOR_INPUT_JSON")
     apify_dataset_limit: int = Field(default=20, alias="APIFY_DATASET_LIMIT")
     apify_request_timeout_seconds: int = Field(default=120, alias="APIFY_REQUEST_TIMEOUT_SECONDS")
+    hotspot_source_weights_json: str = Field(
+        default='{"mock":1.0,"apify":1.0,"manual":0.8}', alias="HOTSPOT_SOURCE_WEIGHTS_JSON"
+    )
+    hotspot_min_score: float = Field(default=0, alias="HOTSPOT_MIN_SCORE")
+    hotspot_dedupe_similarity_threshold: float = Field(default=0.85, alias="HOTSPOT_DEDUPE_SIMILARITY_THRESHOLD")
 
     def require_supabase(self) -> None:
         missing = []

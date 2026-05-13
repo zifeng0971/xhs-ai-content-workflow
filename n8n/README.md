@@ -7,6 +7,7 @@ Recommended workflow:
 - `n8n/workflow_daily_content_pipeline.json`
 - `n8n/workflow_daily_content_pipeline.md`
 - Optional Apify hotspot workflow: `n8n/workflow_daily_with_apify_hotspots.json`
+- Optional hotspot aggregation workflow: `n8n/workflow_daily_with_hotspot_aggregation.json`
 
 Recommended minimal workflow:
 
@@ -67,3 +68,23 @@ Notify human reviewer
 ```
 
 n8n still does not clean, dedupe, score, generate, review, or publish content. It only schedules API calls.
+
+## Optional Hotspot Aggregation
+
+`/hotspots/collect` is for single-source collection. `/hotspots/aggregate` is for multi-source collection, dedupe, rule-based scoring, score filtering, and hotspot insertion.
+
+Recommended production workflow:
+
+```text
+Schedule Trigger
+↓
+HTTP Request POST /hotspots/aggregate?sources=mock,apify&limit=20&min_score=60
+↓
+HTTP Request POST /workflow/run-daily
+↓
+HTTP Request GET /publish-packages/ready
+↓
+Notify human reviewer
+```
+
+Use `n8n/workflow_daily_with_hotspot_aggregation.json` when the backend environment is ready. Apify tokens remain backend environment variables; n8n still only schedules API calls and routes the human review notification.

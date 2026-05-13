@@ -18,9 +18,12 @@ def _count_rows(table: str) -> int:
 def get_dashboard_summary() -> dict[str, Any]:
     ready_packages = get_ready_publish_packages(limit=20)
     next_topics = select_rows("topics", filters={"status": "eq.ready_to_generate"}, limit=20, order="created_at.desc")
+    latest_hotspots = _with_hotspot_score(select_rows("hotspots", limit=10, order="created_at.desc"))
+    top_hotspots = _with_hotspot_score(select_rows("hotspots", limit=10, order="heat_score.desc"))
     return {
         "counts": {table: _count_rows(table) for table in TABLES},
-        "latest_hotspots": select_rows("hotspots", limit=10, order="created_at.desc"),
+        "latest_hotspots": latest_hotspots,
+        "top_hotspots": top_hotspots,
         "latest_content": select_rows("content_packages", limit=5, order="created_at.desc"),
         "latest_metrics": select_rows("metrics", limit=5, order="created_at.desc"),
         "latest_strategy_memory": select_rows("strategy_memory", limit=5, order="created_at.desc"),
@@ -49,6 +52,15 @@ def _render_list(items: list[dict[str, Any]], fields: list[str]) -> str:
     return f"<table><thead><tr>{headers}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
 
 
+def _with_hotspot_score(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for item in items:
+        row = dict(item)
+        row["final_hotspot_score"] = row.get("final_hotspot_score") or row.get("heat_score") or 0
+        rows.append(row)
+    return rows
+
+
 def render_dashboard_html() -> str:
     summary = get_dashboard_summary()
     config = validate_runtime_config("local")
@@ -67,7 +79,8 @@ def render_dashboard_html() -> str:
         for name, value in counts.items()
     )
     latest_content = _render_list(summary["latest_content"], ["id", "title", "status", "quality_score", "compliance_score"])
-    latest_hotspots = _render_list(summary["latest_hotspots"], ["keyword", "source", "heat_score", "status", "created_at"])
+    latest_hotspots = _render_list(summary["latest_hotspots"], ["keyword", "source", "final_hotspot_score", "status", "created_at"])
+    top_hotspots = _render_list(summary["top_hotspots"], ["keyword", "source", "final_hotspot_score", "status", "created_at"])
     latest_metrics = _render_list(summary["latest_metrics"], ["content_id", "views", "likes", "saves", "orders", "content_score"])
     strategy_memory = _render_list(summary["latest_strategy_memory"], ["strategy_type", "content", "score", "created_at"])
     next_topics = _render_list(summary["next_topics"], ["id", "topic_name", "test_type", "status", "topic_score"])
@@ -109,6 +122,7 @@ def render_dashboard_html() -> str:
     <p class="muted">Config check: <a href="/config/check?mode=local">local</a> · <a href="/config/check?mode=production">production</a>. Local dashboard should not be publicly exposed without auth.</p>
     <section class="grid">{count_cards}</section>
     <p class="muted">Ready packages: <strong>{summary["ready_publish_packages_count"]}</strong> · Next topics: <strong>{summary["next_topics_count"]}</strong></p>
+    <h2>Top Hotspots</h2>{top_hotspots}
     <h2>Latest Hotspots</h2>{latest_hotspots}
     <h2>Ready Publish Packages</h2>{ready_packages}
     <h2>Latest Metrics</h2>{latest_metrics}

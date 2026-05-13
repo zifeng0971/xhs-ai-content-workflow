@@ -15,7 +15,7 @@ def generate_topics_from_hotspots(llm: LLMProvider, limit: int = 5) -> dict[str,
     system_prompt = (PROMPT_DIR / "topic_generation.md").read_text(encoding="utf-8")
     strategy_text = format_strategy_context(get_strategy_context(limit=20))
     strategy_context_used = bool(strategy_text)
-    hotspots = select_rows("hotspots", filters={"status": "eq.new"}, limit=limit)
+    hotspots = select_rows("hotspots", filters={"status": "eq.new"}, limit=limit, order="heat_score.desc")
     errors: list[dict[str, Any]] = []
     created_count = 0
     processed_count = 0

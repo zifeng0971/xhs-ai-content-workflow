@@ -44,6 +44,12 @@ hotspots-mock:
 hotspots-apify-dry:
 	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider apify
 
+hotspots-aggregate-mock:
+	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock --limit 10
+
+hotspots-aggregate-dry:
+	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock,apify --limit 20 --min-score 60
+
 deploy-check:
 	. .venv/bin/activate && python scripts/deployment_smoke_test.py --mode local
 
