@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     storage_provider: str = Field(default="local", alias="STORAGE_PROVIDER")
     local_storage_dir: str = Field(default="storage", alias="LOCAL_STORAGE_DIR")
 
+    hotspot_provider: str = Field(default="manual", alias="HOTSPOT_PROVIDER")
+    apify_api_token: str = Field(default="", alias="APIFY_API_TOKEN")
+    apify_actor_id: str = Field(default="", alias="APIFY_ACTOR_ID")
+    apify_actor_input_json: str = Field(default="{}", alias="APIFY_ACTOR_INPUT_JSON")
+    apify_dataset_limit: int = Field(default=20, alias="APIFY_DATASET_LIMIT")
+    apify_request_timeout_seconds: int = Field(default=120, alias="APIFY_REQUEST_TIMEOUT_SECONDS")
+
     def require_supabase(self) -> None:
         missing = []
         if not self.supabase_url:
@@ -72,6 +79,15 @@ class Settings(BaseSettings):
             missing.append("NANO_BANANA_BASE_URL")
         if missing:
             raise RuntimeError(f"Missing Nano Banana config: {', '.join(missing)}")
+
+    def require_apify(self) -> None:
+        missing = []
+        if not self.apify_api_token:
+            missing.append("APIFY_API_TOKEN")
+        if not self.apify_actor_id:
+            missing.append("APIFY_ACTOR_ID")
+        if missing:
+            raise RuntimeError(f"Missing Apify config: {', '.join(missing)}")
 
 
 @lru_cache

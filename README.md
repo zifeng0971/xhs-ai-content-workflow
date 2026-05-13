@@ -59,6 +59,8 @@ make image-mock
 make image-openai-dry
 make storage-local
 make storage-supabase-dry
+make hotspots-mock
+make hotspots-apify-dry
 ```
 
 - `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
@@ -75,6 +77,8 @@ make storage-supabase-dry
 - `make image-openai-dry`：初始化 OpenAI image provider，但不调用真实外部 API。
 - `make storage-local`：测试本地 storage provider。
 - `make storage-supabase-dry`：初始化 Supabase storage provider，但不真实上传。
+- `make hotspots-mock`：测试 mock hotspot provider，不调用外部 API。
+- `make hotspots-apify-dry`：初始化 Apify hotspot provider 并检查配置状态，不调用真实 Apify。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -477,6 +481,68 @@ DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://your-app.example.com make d
 ```
 
 不要把 `DASHBOARD_AUTH_TOKEN` 写入 Git、README、issue、PR、截图或日志。token 泄露后，应立刻在 Render 环境变量里轮换并重新部署。这是 demo auth，不是完整用户系统。
+
+## v1.2 Apify Hotspot Collector
+
+v1.2 把人工 seed 热点升级为 provider-based hotspot collection：
+
+```text
+Apify -> hotspots -> topics -> content
+```
+
+本机开发和测试仍优先使用 `mock` provider；`manual` 表示保留人工 `/hotspots/seed` 流程，不自动采集。
+
+默认仍不调用真实 Apify。配置项：
+
+```env
+HOTSPOT_PROVIDER=manual
+APIFY_API_TOKEN=
+APIFY_ACTOR_ID=
+APIFY_ACTOR_INPUT_JSON={}
+APIFY_DATASET_LIMIT=20
+APIFY_REQUEST_TIMEOUT_SECONDS=120
+```
+
+Render 环境变量示例：
+
+```env
+HOTSPOT_PROVIDER=apify
+APIFY_API_TOKEN=<secret>
+APIFY_ACTOR_ID=<actor id>
+APIFY_ACTOR_INPUT_JSON=<json string>
+```
+
+新增 API：
+
+```bash
+curl -X POST "http://localhost:8000/hotspots/collect?provider=mock&limit=10"
+curl -X POST "http://localhost:8000/hotspots/collect?provider=apify&limit=20"
+curl -X POST "http://localhost:8000/workflow/run-daily?collect_hotspots=true&hotspot_provider=mock"
+```
+
+本地 provider 检查：
+
+```bash
+make hotspots-mock
+make hotspots-apify-dry
+```
+
+真实 Apify 调用必须显式 opt-in：
+
+```bash
+source .venv/bin/activate
+python scripts/test_hotspot_provider.py --provider apify --yes-call-real-api --limit 20
+```
+
+n8n 可选 workflow:
+
+```text
+n8n/workflow_daily_with_apify_hotspots.json
+```
+
+详细说明见 `docs/hotspot_collection.md`。不要把 `APIFY_API_TOKEN` 写入 Git、README、SQL、测试或日志。
+
+建议先用公开热榜或公开内容源验证 actor 输出结构，不建议一开始抓需要复杂登录态、强风控或敏感账号权限的平台。
 
 ## GitHub 初次提交建议
 

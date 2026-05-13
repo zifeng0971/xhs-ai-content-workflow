@@ -38,6 +38,12 @@ storage-local:
 storage-supabase-dry:
 	. .venv/bin/activate && python scripts/test_storage_provider.py --provider supabase
 
+hotspots-mock:
+	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider mock
+
+hotspots-apify-dry:
+	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider apify
+
 deploy-check:
 	. .venv/bin/activate && python scripts/deployment_smoke_test.py --mode local
 

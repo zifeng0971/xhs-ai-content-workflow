@@ -6,6 +6,7 @@ Recommended workflow:
 
 - `n8n/workflow_daily_content_pipeline.json`
 - `n8n/workflow_daily_content_pipeline.md`
+- Optional Apify hotspot workflow: `n8n/workflow_daily_with_apify_hotspots.json`
 
 Recommended minimal workflow:
 
@@ -46,3 +47,23 @@ n8n owns:
 - HTTP calls
 - retry/notification routing
 - human review notification
+
+## Optional Apify Hotspot Source
+
+Apify can be used as an optional upstream hotspot collector. Keep the scraping configuration and API token in the FastAPI deployment environment, not inside n8n.
+
+Optional workflow:
+
+```text
+Schedule Trigger
+↓
+HTTP Request POST /hotspots/collect?provider=apify&limit=20
+↓
+HTTP Request POST /workflow/run-daily
+↓
+HTTP Request GET /publish-packages/ready
+↓
+Notify human reviewer
+```
+
+n8n still does not clean, dedupe, score, generate, review, or publish content. It only schedules API calls.

@@ -22,6 +22,7 @@ from app.services.dashboard_service import (
     render_dashboard_html,
 )
 from app.services.hotspot_service import seed_hotspots
+from app.services.hotspot_collection_service import collect_hotspots_from_provider
 from app.services.metrics_service import insert_metrics
 from app.services.publish_service import get_ready_publish_packages
 from app.services.review_service import review_content_packages
@@ -91,6 +92,14 @@ def api_seed_hotspots(payload: SeedHotspotsRequest) -> dict[str, Any]:
     return _ok(seed_hotspots(payload.keywords, payload.source))
 
 
+@app.post("/hotspots/collect")
+def api_collect_hotspots(
+    provider: str | None = Query(default=None, pattern="^(manual|mock|apify)$"),
+    limit: int = Query(default=10, ge=1, le=100),
+) -> dict[str, Any]:
+    return _ok(collect_hotspots_from_provider(provider, limit))
+
+
 @app.post("/topics/generate-from-hotspots")
 def api_generate_topics_from_hotspots(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
     return _ok(generate_topics_from_hotspots(DeepSeekProvider(), limit))
@@ -127,8 +136,12 @@ def api_strategy_review(limit: int = Query(default=20, ge=1, le=100)) -> dict[st
 
 
 @app.post("/workflow/run-daily")
-def api_run_daily_workflow() -> dict[str, Any]:
+def api_run_daily_workflow(
+    collect_hotspots: bool = Query(default=False),
+    hotspot_provider: str = Query(default="mock", pattern="^(mock|apify)$"),
+) -> dict[str, Any]:
     summary = {
+        "hotspot_collection": collect_hotspots_from_provider(hotspot_provider, limit=20) if collect_hotspots else None,
         "topics": generate_topics_from_hotspots(DeepSeekProvider(), limit=5),
         "content": generate_content_packages(DeepSeekProvider(), limit=3),
         "review": review_content_packages(limit=5),

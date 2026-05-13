@@ -1,0 +1,103 @@
+{
+  "name": "xhs-ai-content-workflow daily pipeline with Apify hotspots",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-900, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/hotspots/collect?provider=apify&limit=20",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "collect-apify-hotspots",
+      "name": "POST /hotspots/collect Apify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-620, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/workflow/run-daily",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "run-daily",
+      "name": "POST /workflow/run-daily",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-340, 0]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/publish-packages/ready?limit=5",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "ready-packages",
+      "name": "GET /publish-packages/ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-60, 0]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "manual-review-summary",
+              "name": "manual_review_summary",
+              "type": "string",
+              "value": "=Ready publish packages: {{ Array.isArray($json.data) ? $json.data.length : 0 }}. Review manually before publishing."
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "manual-review-placeholder",
+      "name": "Manual Review Notification Placeholder",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 0]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [[{"node": "POST /hotspots/collect Apify", "type": "main", "index": 0}]]
+    },
+    "POST /hotspots/collect Apify": {
+      "main": [[{"node": "POST /workflow/run-daily", "type": "main", "index": 0}]]
+    },
+    "POST /workflow/run-daily": {
+      "main": [[{"node": "GET /publish-packages/ready", "type": "main", "index": 0}]]
+    },
+    "GET /publish-packages/ready": {
+      "main": [[{"node": "Manual Review Notification Placeholder", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "v1.2-apify-hotspots",
+  "tags": []
+}

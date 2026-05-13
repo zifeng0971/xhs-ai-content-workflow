@@ -69,6 +69,7 @@ def validate_runtime_config(mode: str = "local") -> dict[str, Any]:
         "enabled_providers": {
             "storage": settings.storage_provider,
             "image": settings.image_provider,
+            "hotspot": settings.hotspot_provider,
         },
         "security": {
             "dashboard_auth_enabled": settings.dashboard_auth_enabled,
