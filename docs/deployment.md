@@ -101,6 +101,29 @@ General steps:
 
 Use `/config/check?mode=production` to verify deployment configuration without returning secret values. It reports missing variable names and warnings such as local storage or mock image provider in production.
 
+For hosted demo deployments, set these in Render or the hosting platform secret/env panel:
+
+```env
+DASHBOARD_AUTH_ENABLED=true
+DASHBOARD_AUTH_TOKEN=<set in platform secret env>
+```
+
+Protected dashboard routes:
+
+- `GET /dashboard`
+- `GET /dashboard/summary`
+- `GET /dashboard/strategy-memory`
+- `GET /dashboard/ready-packages`
+
+Access with either:
+
+```bash
+curl -H "Authorization: Bearer your_token" https://your-app.example.com/dashboard/summary
+curl "https://your-app.example.com/dashboard?token=your_token"
+```
+
+This is demo auth, not a full user system. If the token leaks, rotate `DASHBOARD_AUTH_TOKEN` in the platform environment variables and rebuild.
+
 ## n8n Remote Calls
 
 Set n8n `APP_BASE_URL` to the deployed API URL, for example:
@@ -143,6 +166,12 @@ Remote production target:
 APP_BASE_URL=https://your-app.example.com make deploy-check-prod
 ```
 
+If dashboard auth is enabled:
+
+```bash
+DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://your-app.example.com make deploy-check-prod
+```
+
 It calls:
 
 - `GET /health`
@@ -178,6 +207,12 @@ APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
 
 The production demo intentionally keeps `IMAGE_PROVIDER=mock`, so deploy checks do not call OpenAI Image, Gemini, Nano Banana, DeepSeek, or any content-generation endpoint. Keep dashboard access private or add auth before long-term public exposure.
 
+After enabling Dashboard Auth, use:
+
+```bash
+DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
+```
+
 ## Troubleshooting
 
 - Missing Supabase config: verify `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
@@ -185,3 +220,4 @@ The production demo intentionally keeps `IMAGE_PROVIDER=mock`, so deploy checks 
 - Assets disappear after restart: use Supabase Storage or a persistent volume.
 - n8n cannot reach API: verify `APP_BASE_URL`, firewall, and Docker networking.
 - Image generation fails: use `IMAGE_PROVIDER=mock` to isolate provider issues.
+- Dashboard returns 401: pass `DASHBOARD_AUTH_TOKEN` locally or use `--dashboard-token`.

@@ -47,6 +47,18 @@ https://xhs-ai-content-workflow.onrender.com/dashboard
 APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
 ```
 
+如果已开启 Dashboard Auth：
+
+```bash
+DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
+```
+
+浏览器访问可使用：
+
+```text
+https://xhs-ai-content-workflow.onrender.com/dashboard?token=your_token
+```
+
 生产 demo 当前使用 `STORAGE_PROVIDER=supabase` 和 `IMAGE_PROVIDER=mock`。它不会自动发布小红书，也不会默认调用真实图像 API、Gemini 或 Nano Banana。
 
 ## 页面/API 展示
@@ -74,11 +86,11 @@ APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
 
 - Strategy reviewer 目前是 mock 规则版。
 - 真实 DeepSeek/Supabase 配置是完整内容链路的前置条件。
-- Dashboard 是 demo 页面，不含登录鉴权；公网部署只适合临时展示，不建议长期裸露。
+- Dashboard 使用 token demo auth 保护；它不是完整用户系统，token 泄露后需要在 Render 环境变量里立即轮换。
 - 不做小红书自动发布。
 
 ## 后续计划
 
 - 接 Gemini Provider 做真实策略复盘。
 - 接 Nano Banana Provider 作为图像生成备选。
-- 增加 dashboard auth、远程 n8n workflow、部署监控和回滚说明。
+- 增加远程 n8n workflow、部署监控和回滚说明。

@@ -29,6 +29,8 @@ def validate_runtime_config(mode: str = "local") -> dict[str, Any]:
             "STORAGE_PROVIDER": settings.storage_provider,
             "IMAGE_PROVIDER": settings.image_provider,
         }
+        if settings.dashboard_auth_enabled:
+            required["DASHBOARD_AUTH_TOKEN"] = settings.dashboard_auth_token
     elif normalized_mode == "storage-supabase":
         required = {
             "SUPABASE_URL": settings.supabase_url,
@@ -43,8 +45,10 @@ def validate_runtime_config(mode: str = "local") -> dict[str, Any]:
 
     warnings: list[str] = []
     production_like = normalized_mode == "production" or settings.app_env == "production"
-    if settings.app_env == "production":
-        warnings.append("APP_ENV=production but /dashboard is not protected by auth; do not expose it publicly.")
+    if settings.app_env == "production" and not settings.dashboard_auth_enabled:
+        warnings.append("APP_ENV=production but dashboard auth is disabled; do not expose /dashboard publicly.")
+    if settings.dashboard_auth_enabled and not settings.dashboard_auth_token:
+        warnings.append("DASHBOARD_AUTH_ENABLED=true but DASHBOARD_AUTH_TOKEN is missing.")
     if normalized_mode == "production":
         if settings.app_env != "production":
             warnings.append("APP_ENV is not production.")
@@ -65,6 +69,9 @@ def validate_runtime_config(mode: str = "local") -> dict[str, Any]:
         "enabled_providers": {
             "storage": settings.storage_provider,
             "image": settings.image_provider,
+        },
+        "security": {
+            "dashboard_auth_enabled": settings.dashboard_auth_enabled,
         },
         "app_env": settings.app_env,
     }

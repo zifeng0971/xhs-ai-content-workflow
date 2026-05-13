@@ -19,10 +19,13 @@ def summarize_data(data: Any) -> str:
     return str(data)[:160]
 
 
-def call(base_url: str, step_name: str, path: str) -> dict[str, Any]:
+def call(base_url: str, step_name: str, path: str, dashboard_token: str = "") -> dict[str, Any]:
     url = f"{base_url}{path}"
+    headers = {}
+    if dashboard_token and path.startswith("/dashboard"):
+        headers["Authorization"] = f"Bearer {dashboard_token}"
     try:
-        response = requests.get(url, timeout=30)
+        response = requests.get(url, headers=headers, timeout=30)
     except requests.RequestException as exc:
         print(f"\n[FAIL] {step_name}")
         print("status_code: unavailable")
@@ -52,7 +55,10 @@ def call(base_url: str, step_name: str, path: str) -> dict[str, Any]:
     if response.status_code >= 400 or not ok:
         error = payload.get("error") or f"GET {path} failed with {response.status_code}"
         print(f"error: {error}")
-        print("suggestion: check deployment logs, config, and database connectivity.")
+        if response.status_code == 401 and path.startswith("/dashboard"):
+            print("suggestion: If dashboard auth is enabled, pass DASHBOARD_AUTH_TOKEN locally or --dashboard-token.")
+        else:
+            print("suggestion: check deployment logs, config, and database connectivity.")
         raise RuntimeError(error)
     return payload
 
@@ -61,6 +67,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Read-only deployment smoke test.")
     parser.add_argument("--base-url", default=os.getenv("APP_BASE_URL", "http://localhost:8000"))
     parser.add_argument("--mode", choices=["local", "production"], default="local")
+    parser.add_argument("--dashboard-token", default=os.getenv("DASHBOARD_AUTH_TOKEN", ""))
     args = parser.parse_args()
 
     base_url = args.base_url.rstrip("/")
@@ -71,7 +78,7 @@ def main() -> None:
         ("ready publish packages", "/publish-packages/ready?limit=1"),
     ]
     for step_name, path in steps:
-        call(base_url, step_name, path)
+        call(base_url, step_name, path, args.dashboard_token)
     print("\nDeployment smoke test completed.")
 
 

@@ -235,7 +235,7 @@ Dashboard 展示：
 - next topics
 - API links 和 demo command hints
 
-这是 local demo dashboard，不建议公网裸露；部署时应加鉴权。
+这是 local demo dashboard。生产部署应开启 Dashboard Auth，不建议公网裸露未保护的 dashboard。
 
 Demo 运行：
 
@@ -340,8 +340,8 @@ make feedback
 ## Roadmap
 
 - v1.0：部署到 Render/Railway/Fly.io 并做真实环境 smoke test。
-- v1.1：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
-- v1.2：Dashboard auth、访问控制和生产运维加固。
+- v1.1：Dashboard auth、访问控制和生产运维加固。
+- v1.2：Gemini Provider 真实策略复盘，替换 mock strategy reviewer。
 
 ## v0.8 Storage + Deployment
 
@@ -439,6 +439,44 @@ curl "https://xhs-ai-content-workflow.onrender.com/publish-packages/ready?limit=
 ```
 
 当前生产 demo 仍使用 mock image provider，避免默认调用真实图像 API 产生费用。Dashboard 暂时可用于 demo 展示，但没有鉴权，不建议长期公网裸露。后续应优先补 dashboard auth，再接 Gemini Provider 或 Nano Banana Provider。
+
+## v1.1 Dashboard Auth
+
+Dashboard Auth 用于保护公网 demo 页面和 dashboard API。默认本地关闭：
+
+```env
+DASHBOARD_AUTH_ENABLED=false
+DASHBOARD_AUTH_TOKEN=
+```
+
+生产环境建议在 Render 环境变量中设置：
+
+```env
+DASHBOARD_AUTH_ENABLED=true
+DASHBOARD_AUTH_TOKEN=<set in Render secret env>
+```
+
+受保护路径：
+
+- `GET /dashboard`
+- `GET /dashboard/summary`
+- `GET /dashboard/strategy-memory`
+- `GET /dashboard/ready-packages`
+
+认证方式：
+
+```bash
+curl -H "Authorization: Bearer your_token" https://your-app.example.com/dashboard/summary
+curl "https://your-app.example.com/dashboard?token=your_token"
+```
+
+部署后检查受保护 dashboard：
+
+```bash
+DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://your-app.example.com make deploy-check-prod
+```
+
+不要把 `DASHBOARD_AUTH_TOKEN` 写入 Git、README、issue、PR、截图或日志。token 泄露后，应立刻在 Render 环境变量里轮换并重新部署。这是 demo auth，不是完整用户系统。
 
 ## GitHub 初次提交建议
 

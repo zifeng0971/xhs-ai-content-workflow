@@ -11,6 +11,8 @@ class Settings(BaseSettings):
 
     app_env: str = Field(default="local", alias="APP_ENV")
     app_base_url: str = Field(default="http://127.0.0.1:8000", alias="APP_BASE_URL")
+    dashboard_auth_enabled: bool = Field(default=False, alias="DASHBOARD_AUTH_ENABLED")
+    dashboard_auth_token: str = Field(default="", alias="DASHBOARD_AUTH_TOKEN")
 
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")

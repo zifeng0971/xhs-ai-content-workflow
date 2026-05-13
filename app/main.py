@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.auth import DashboardAuthError, require_dashboard_auth
 from app.config_validation import validate_runtime_config
 from app.models import MetricsInsertRequest, SeedHotspotsRequest
 from app.providers.deepseek import DeepSeekProvider
@@ -42,6 +43,11 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     return JSONResponse(status_code=422, content=failure(str(exc)))
 
 
+@app.exception_handler(DashboardAuthError)
+async def dashboard_auth_exception_handler(request: Request, exc: DashboardAuthError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content=failure(str(exc)))
+
+
 def _ok(data: Any = None) -> dict[str, Any]:
     return success(data)
 
@@ -57,22 +63,26 @@ def config_check(mode: str = Query(default="local", pattern="^(local|production|
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
-def dashboard_page() -> HTMLResponse:
+def dashboard_page(request: Request) -> HTMLResponse:
+    require_dashboard_auth(request)
     return HTMLResponse(render_dashboard_html())
 
 
 @app.get("/dashboard/summary")
-def api_dashboard_summary() -> dict[str, Any]:
+def api_dashboard_summary(request: Request) -> dict[str, Any]:
+    require_dashboard_auth(request)
     return _ok(get_dashboard_summary())
 
 
 @app.get("/dashboard/strategy-memory")
-def api_dashboard_strategy_memory(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+def api_dashboard_strategy_memory(request: Request, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    require_dashboard_auth(request)
     return _ok(get_strategy_memory(limit))
 
 
 @app.get("/dashboard/ready-packages")
-def api_dashboard_ready_packages(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+def api_dashboard_ready_packages(request: Request, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    require_dashboard_auth(request)
     return _ok(get_ready_packages(limit))
 
 
