@@ -150,6 +150,34 @@ It calls:
 - `GET /dashboard/summary`
 - `GET /publish-packages/ready?limit=1`
 
+## Verified Render Deployment
+
+v1.0 deployment was verified on Render with:
+
+- Service URL: `https://xhs-ai-content-workflow.onrender.com`
+- Runtime: Dockerfile web service
+- Instance: Render Free
+- Storage provider: `supabase`
+- Image provider: `mock`
+- Supabase Storage bucket: `content-assets`
+
+Validated endpoints:
+
+```bash
+curl https://xhs-ai-content-workflow.onrender.com/health
+curl "https://xhs-ai-content-workflow.onrender.com/config/check?mode=production"
+curl https://xhs-ai-content-workflow.onrender.com/dashboard/summary
+curl "https://xhs-ai-content-workflow.onrender.com/publish-packages/ready?limit=1"
+```
+
+Validated smoke test:
+
+```bash
+APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
+```
+
+The production demo intentionally keeps `IMAGE_PROVIDER=mock`, so deploy checks do not call OpenAI Image, Gemini, Nano Banana, DeepSeek, or any content-generation endpoint. Keep dashboard access private or add auth before long-term public exposure.
+
 ## Troubleshooting
 
 - Missing Supabase config: verify `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.

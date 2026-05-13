@@ -6,6 +6,8 @@
 
 ## 启动步骤
 
+### 本机 demo
+
 终端 1：
 
 ```bash
@@ -30,6 +32,22 @@ http://localhost:8000/dashboard
 source .venv/bin/activate
 python scripts/seed_demo_data.py --skip-llm
 ```
+
+### 已验证部署 demo
+
+Render demo URL:
+
+```text
+https://xhs-ai-content-workflow.onrender.com/dashboard
+```
+
+部署后只读检查：
+
+```bash
+APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
+```
+
+生产 demo 当前使用 `STORAGE_PROVIDER=supabase` 和 `IMAGE_PROVIDER=mock`。它不会自动发布小红书，也不会默认调用真实图像 API、Gemini 或 Nano Banana。
 
 ## 页面/API 展示
 
@@ -56,11 +74,11 @@ python scripts/seed_demo_data.py --skip-llm
 
 - Strategy reviewer 目前是 mock 规则版。
 - 真实 DeepSeek/Supabase 配置是完整内容链路的前置条件。
-- Dashboard 是 local demo，不含登录鉴权。
+- Dashboard 是 demo 页面，不含登录鉴权；公网部署只适合临时展示，不建议长期裸露。
 - 不做小红书自动发布。
 
 ## 后续计划
 
 - 接 Gemini Provider 做真实策略复盘。
 - 接 Nano Banana Provider 作为图像生成备选。
-- 增加 hosted dashboard、auth、deployment 和对象存储。
+- 增加 dashboard auth、远程 n8n workflow、部署监控和回滚说明。

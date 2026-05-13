@@ -411,6 +411,35 @@ docker run --rm -p 8000:8000 --env-file .env.production.example xhs-ai-content-w
 
 v0.9 不会调用 DeepSeek、Gemini、OpenAI Image，也不会上传 Supabase Storage；`scripts/deployment_smoke_test.py` 只做只读健康检查。
 
+## v1.0 Verified Deployment
+
+v1.0 已完成真实部署链路实测：
+
+- GitHub private repository: `dfang890/xhs-ai-content-workflow`
+- Render Web Service: `https://xhs-ai-content-workflow.onrender.com`
+- Runtime: Dockerfile on Render Free instance
+- Supabase schema: 已执行 `sql/001_init_schema.sql`
+- Supabase Storage bucket: `content-assets`
+- Production storage: `STORAGE_PROVIDER=supabase`
+- Production image provider: `IMAGE_PROVIDER=mock`
+
+部署后只读验证命令：
+
+```bash
+APP_BASE_URL=https://xhs-ai-content-workflow.onrender.com make deploy-check-prod
+```
+
+也可以直接检查：
+
+```bash
+curl https://xhs-ai-content-workflow.onrender.com/health
+curl "https://xhs-ai-content-workflow.onrender.com/config/check?mode=production"
+curl https://xhs-ai-content-workflow.onrender.com/dashboard/summary
+curl "https://xhs-ai-content-workflow.onrender.com/publish-packages/ready?limit=1"
+```
+
+当前生产 demo 仍使用 mock image provider，避免默认调用真实图像 API 产生费用。Dashboard 暂时可用于 demo 展示，但没有鉴权，不建议长期公网裸露。后续应优先补 dashboard auth，再接 Gemini Provider 或 Nano Banana Provider。
+
 ## GitHub 初次提交建议
 
 当前仓库不自动添加远程、不自动 push。首次提交前建议：
