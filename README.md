@@ -582,7 +582,26 @@ final_hotspot_score =
 + 0.15 * commercial_score
 ```
 
-再乘以 `HOTSPOT_SOURCE_WEIGHTS_JSON` 中的 source weight，并限制到 0-100。当前数据库没有单独的 `final_hotspot_score` 字段，v1.3 暂时把最终分写入 `hotspots.heat_score`，Dashboard 用 `final_hotspot_score` 展示这个 fallback 值。
+再乘以 `HOTSPOT_SOURCE_WEIGHTS_JSON` 中的 source weight，并限制到 0-100。
+
+## v1.4 Hotspot Scoring Schema
+
+v1.4 将热点评分从临时字段升级为正式 schema：
+
+- `heat_score`：provider 返回的原始热度或趋势热度。
+- `final_hotspot_score`：综合可用性得分，用于排序进入 topics/content 链路。
+- `score_breakdown`：`trend_score`、`emotion_score`、`testability_score`、`commercial_score`、`source_weight`。
+- `score_reasons`：规则命中的可解释打分理由。
+- `source_count`：聚合后来源数量。
+- `source_detail`：来源列表、来源权重和重复合并信息。
+
+已有 Supabase 数据库需要执行 migration：
+
+```text
+sql/003_add_hotspot_scoring_fields.sql
+```
+
+新建数据库仍可直接执行 `sql/001_init_schema.sql`。
 
 本地 dry-run：
 

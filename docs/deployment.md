@@ -49,13 +49,20 @@ Optional providers:
 
 Run `sql/001_init_schema.sql` in Supabase SQL Editor before using the workflow. `sql/002_seed_dev_data.sql` is optional development seed data.
 
+If the database already existed before v1.4 hotspot scoring fields, run:
+
+```text
+sql/003_add_hotspot_scoring_fields.sql
+```
+
 Recommended order:
 
 1. Create a Supabase project.
 2. Open SQL Editor.
 3. Run `sql/001_init_schema.sql`.
-4. Optionally run `sql/002_seed_dev_data.sql` for development data.
-5. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as deployment secrets.
+4. For existing projects upgraded from older versions, run `sql/003_add_hotspot_scoring_fields.sql`.
+5. Optionally run `sql/002_seed_dev_data.sql` for development data.
+6. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as deployment secrets.
 
 ## Storage Provider
 

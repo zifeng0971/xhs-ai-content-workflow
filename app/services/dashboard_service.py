@@ -4,7 +4,7 @@ from html import escape
 from typing import Any
 
 from app.config_validation import validate_runtime_config
-from app.db import select_rows
+from app.db import DatabaseError, select_rows
 from app.services.publish_service import get_ready_publish_packages
 
 
@@ -19,7 +19,7 @@ def get_dashboard_summary() -> dict[str, Any]:
     ready_packages = get_ready_publish_packages(limit=20)
     next_topics = select_rows("topics", filters={"status": "eq.ready_to_generate"}, limit=20, order="created_at.desc")
     latest_hotspots = _with_hotspot_score(select_rows("hotspots", limit=10, order="created_at.desc"))
-    top_hotspots = _with_hotspot_score(select_rows("hotspots", limit=10, order="heat_score.desc"))
+    top_hotspots = _select_top_hotspots()
     return {
         "counts": {table: _count_rows(table) for table in TABLES},
         "latest_hotspots": latest_hotspots,
@@ -57,8 +57,18 @@ def _with_hotspot_score(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in items:
         row = dict(item)
         row["final_hotspot_score"] = row.get("final_hotspot_score") or row.get("heat_score") or 0
+        row["source_count"] = row.get("source_count") or 1
         rows.append(row)
     return rows
+
+
+def _select_top_hotspots() -> list[dict[str, Any]]:
+    try:
+        return _with_hotspot_score(select_rows("hotspots", limit=10, order="final_hotspot_score.desc"))
+    except DatabaseError as exc:
+        if "final_hotspot_score" not in str(exc):
+            raise
+        return _with_hotspot_score(select_rows("hotspots", limit=10, order="heat_score.desc"))
 
 
 def render_dashboard_html() -> str:
@@ -79,8 +89,14 @@ def render_dashboard_html() -> str:
         for name, value in counts.items()
     )
     latest_content = _render_list(summary["latest_content"], ["id", "title", "status", "quality_score", "compliance_score"])
-    latest_hotspots = _render_list(summary["latest_hotspots"], ["keyword", "source", "final_hotspot_score", "status", "created_at"])
-    top_hotspots = _render_list(summary["top_hotspots"], ["keyword", "source", "final_hotspot_score", "status", "created_at"])
+    latest_hotspots = _render_list(
+        summary["latest_hotspots"],
+        ["keyword", "source", "heat_score", "final_hotspot_score", "source_count", "status", "created_at"],
+    )
+    top_hotspots = _render_list(
+        summary["top_hotspots"],
+        ["keyword", "source", "heat_score", "final_hotspot_score", "source_count", "status", "created_at"],
+    )
     latest_metrics = _render_list(summary["latest_metrics"], ["content_id", "views", "likes", "saves", "orders", "content_score"])
     strategy_memory = _render_list(summary["latest_strategy_memory"], ["strategy_type", "content", "score", "created_at"])
     next_topics = _render_list(summary["next_topics"], ["id", "topic_name", "test_type", "status", "topic_score"])

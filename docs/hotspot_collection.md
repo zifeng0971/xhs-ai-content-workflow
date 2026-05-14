@@ -115,7 +115,12 @@ Provider output is normalized into:
 - `source`
 - `raw_title`
 - `raw_text`
-- `heat_score`
+- `heat_score` as the original provider trend/heat signal
+- `final_hotspot_score` as the normalized usefulness score
+- `score_breakdown`
+- `score_reasons`
+- `source_count`
+- `source_detail`
 - `category`
 - `emotion_tag`
 
@@ -161,7 +166,20 @@ final_hotspot_score =
 
 The final score is multiplied by `HOTSPOT_SOURCE_WEIGHTS_JSON` and clamped to 0-100. `HOTSPOT_MIN_SCORE` or the `min_score` query parameter filters low-quality candidates before insert.
 
-Current schema note: the `hotspots` table does not have a dedicated `final_hotspot_score` column. v1.3 stores the final score in `heat_score` and Dashboard exposes it as `final_hotspot_score` fallback.
+v1.4 stores scores in dedicated fields:
+
+- `heat_score`: original provider heat/trend signal.
+- `final_hotspot_score`: final rule-based usefulness score.
+- `score_breakdown`: component score object.
+- `score_reasons`: array of scoring reasons.
+- `source_count`: number of merged sources.
+- `source_detail`: merged source metadata, weights, and duplicate count.
+
+Existing Supabase databases must run:
+
+```text
+sql/003_add_hotspot_scoring_fields.sql
+```
 
 ## Collect vs Aggregate
 

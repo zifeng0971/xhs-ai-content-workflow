@@ -82,6 +82,16 @@ def score_hotspot(hotspot: dict[str, Any], source_weight: float = 1.0) -> dict[s
     }
 
 
+def build_score_breakdown(scored_hotspot: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "trend_score": scored_hotspot.get("trend_score", 0),
+        "emotion_score": scored_hotspot.get("emotion_score", 0),
+        "testability_score": scored_hotspot.get("testability_score", 0),
+        "commercial_score": scored_hotspot.get("commercial_score", 0),
+        "source_weight": scored_hotspot.get("source_weight", 1.0),
+    }
+
+
 def _combined_text(hotspot: dict[str, Any]) -> str:
     return " ".join(
         str(hotspot.get(field) or "")

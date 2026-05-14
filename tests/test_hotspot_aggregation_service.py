@@ -43,7 +43,7 @@ def test_build_aggregation_candidates_merges_duplicate_keywords(monkeypatch) -> 
     assert "情绪关系" in result["items"][0]["raw_text"]
 
 
-def test_aggregate_hotspots_writes_score_to_heat_score(monkeypatch) -> None:
+def test_aggregate_hotspots_writes_schema_score_fields(monkeypatch) -> None:
     inserted_rows: list[dict] = []
 
     class MockProvider:
@@ -60,7 +60,12 @@ def test_aggregate_hotspots_writes_score_to_heat_score(monkeypatch) -> None:
     result = aggregate_hotspots(["mock"], limit=10, min_score=50)
 
     assert result["inserted"] == 1
-    assert inserted_rows[0]["heat_score"] == result["top_hotspots"][0]["final_hotspot_score"]
+    assert inserted_rows[0]["heat_score"] == 88
+    assert inserted_rows[0]["final_hotspot_score"] == result["top_hotspots"][0]["final_hotspot_score"]
+    assert inserted_rows[0]["score_breakdown"]["trend_score"] == 88
+    assert isinstance(inserted_rows[0]["score_reasons"], list)
+    assert inserted_rows[0]["source_count"] == 1
+    assert inserted_rows[0]["source_detail"]["sources"] == ["mock"]
     assert inserted_rows[0]["status"] == "new"
 
 

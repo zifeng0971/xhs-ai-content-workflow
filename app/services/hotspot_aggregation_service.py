@@ -4,9 +4,9 @@ import json
 from typing import Any
 
 from app.config import get_settings
-from app.db import insert_rows, select_rows
+from app.db import DatabaseError, insert_rows, select_rows
 from app.providers.hotspot_factory import get_hotspot_provider
-from app.services.hotspot_scoring_service import score_hotspot
+from app.services.hotspot_scoring_service import build_score_breakdown, score_hotspot
 
 
 def aggregate_hotspots(
@@ -22,7 +22,7 @@ def aggregate_hotspots(
 
     existing_keywords = _existing_keywords()
     rows = [_to_hotspot_row(item) for item in filtered if item["dedupe_key"] not in existing_keywords]
-    inserted = insert_rows("hotspots", rows)
+    inserted = _insert_hotspot_rows(rows)
 
     return {
         "sources": source_names,
@@ -47,8 +47,15 @@ def build_aggregation_candidates(sources: list[str], limit: int = 20) -> dict[st
             normalized = normalize_hotspot(item, fallback_source=source)
             if not normalized:
                 continue
-            scoring = score_hotspot(normalized, source_weight=weights.get(source, 1.0))
+            source_weight = weights.get(source, 1.0)
+            scoring = score_hotspot(normalized, source_weight=source_weight)
             normalized.update(scoring)
+            normalized["source_weight"] = source_weight
+            normalized["source_detail"] = {
+                "sources": [source],
+                "source_weights": {source: source_weight},
+                "merged_duplicates": 0,
+            }
             dedupe_key = normalized["dedupe_key"]
             if dedupe_key not in merged:
                 merged[dedupe_key] = normalized
@@ -122,21 +129,34 @@ def _merge_duplicate(existing: dict[str, Any], incoming: dict[str, Any]) -> dict
     merged["score_reasons"] = sorted(
         set(existing.get("score_reasons", [])) | set(incoming.get("score_reasons", []))
     )[:10]
+    existing_detail = existing.get("source_detail") or {}
+    incoming_detail = incoming.get("source_detail") or {}
+    merged["source_detail"] = {
+        "sources": sources,
+        "source_weights": {
+            **(existing_detail.get("source_weights") or {}),
+            **(incoming_detail.get("source_weights") or {}),
+        },
+        "merged_duplicates": int(existing_detail.get("merged_duplicates") or 0)
+        + int(incoming_detail.get("merged_duplicates") or 0)
+        + 1,
+    }
     return merged
 
 
 def _to_hotspot_row(item: dict[str, Any]) -> dict[str, Any]:
-    score = float(item.get("final_hotspot_score", 0))
-    reasons = "; ".join(str(reason) for reason in item.get("score_reasons", [])[:6])
-    raw_text = item.get("raw_text") or ""
-    if reasons:
-        raw_text = f"{raw_text}\nscore_reasons: {reasons}".strip()
+    sources = [part.strip() for part in str(item.get("source", "")).split(",") if part.strip()]
     return {
         "keyword": item["keyword"],
         "source": item["source"],
         "raw_title": item.get("raw_title") or "",
-        "raw_text": raw_text[:1500],
-        "heat_score": round(score, 2),
+        "raw_text": (item.get("raw_text") or "")[:1500],
+        "heat_score": round(float(item.get("original_heat_score", item.get("heat_score", 0))), 2),
+        "final_hotspot_score": round(float(item.get("final_hotspot_score", 0)), 2),
+        "score_breakdown": build_score_breakdown(item),
+        "score_reasons": item.get("score_reasons", []),
+        "source_count": len(sources) or 1,
+        "source_detail": item.get("source_detail") or {"sources": sources},
         "category": item.get("category") or "",
         "emotion_tag": item.get("emotion_tag") or "",
         "status": "new",
@@ -150,7 +170,9 @@ def _top_hotspots(items: list[dict[str, Any]], limit: int = 10) -> list[dict[str
             "source": item["source"],
             "final_hotspot_score": item["final_hotspot_score"],
             "heat_score": item.get("original_heat_score", 0),
+            "score_breakdown": build_score_breakdown(item),
             "score_reasons": item.get("score_reasons", [])[:5],
+            "source_count": len([part for part in str(item.get("source", "")).split(",") if part.strip()]) or 1,
         }
         for item in items[:limit]
     ]
@@ -182,3 +204,21 @@ def _number(value: Any) -> float:
         except ValueError:
             return 0
     return 0
+
+
+def _insert_hotspot_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    try:
+        return insert_rows("hotspots", rows)
+    except DatabaseError as exc:
+        if _looks_like_missing_scoring_fields(str(exc)):
+            raise RuntimeError(
+                "Hotspot scoring fields are missing. Run sql/003_add_hotspot_scoring_fields.sql in Supabase."
+            ) from exc
+        raise
+
+
+def _looks_like_missing_scoring_fields(message: str) -> bool:
+    return any(
+        field in message
+        for field in ["final_hotspot_score", "score_breakdown", "score_reasons", "source_count", "source_detail"]
+    )

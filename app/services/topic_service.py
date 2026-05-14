@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from app.db import insert_rows, select_rows, update_row
+from app.db import DatabaseError, insert_rows, select_rows, update_row
 from app.models import TopicGenerationResult
 from app.providers.llm_base import LLMProvider
 from app.services.strategy_service import format_strategy_context, get_strategy_context
@@ -15,7 +15,7 @@ def generate_topics_from_hotspots(llm: LLMProvider, limit: int = 5) -> dict[str,
     system_prompt = (PROMPT_DIR / "topic_generation.md").read_text(encoding="utf-8")
     strategy_text = format_strategy_context(get_strategy_context(limit=20))
     strategy_context_used = bool(strategy_text)
-    hotspots = select_rows("hotspots", filters={"status": "eq.new"}, limit=limit, order="heat_score.desc")
+    hotspots = _select_new_hotspots(limit)
     errors: list[dict[str, Any]] = []
     created_count = 0
     processed_count = 0
@@ -70,3 +70,12 @@ def insert_next_topics(topics: list[dict[str, Any]], hotspot_id: Optional[str] =
         for topic in topics
     ]
     return len(insert_rows("topics", rows)) if rows else 0
+
+
+def _select_new_hotspots(limit: int) -> list[dict[str, Any]]:
+    try:
+        return select_rows("hotspots", filters={"status": "eq.new"}, limit=limit, order="final_hotspot_score.desc")
+    except DatabaseError as exc:
+        if "final_hotspot_score" not in str(exc):
+            raise
+        return select_rows("hotspots", filters={"status": "eq.new"}, limit=limit, order="heat_score.desc")
