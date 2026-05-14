@@ -63,6 +63,8 @@ make hotspots-mock
 make hotspots-apify-dry
 make hotspots-aggregate-mock
 make hotspots-aggregate-dry
+make real-readiness
+make real-e2e
 ```
 
 - `make install`：使用 `python3.11` 创建项目内 `.venv` 并安装依赖。
@@ -83,6 +85,8 @@ make hotspots-aggregate-dry
 - `make hotspots-apify-dry`：初始化 Apify hotspot provider 并检查配置状态，不调用真实 Apify。
 - `make hotspots-aggregate-mock`：dry-run mock 热点聚合和评分，不写库、不调用外部 API。
 - `make hotspots-aggregate-dry`：dry-run mock+apify 聚合，跳过真实 Apify 调用。
+- `make real-readiness`：检查真实 E2E 需要的配置是否存在，不打印 secret、不调用外部 API。
+- `make real-e2e`：小批量真实调用 Apify 和 DeepSeek 跑端到端试验，可能产生费用。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -617,6 +621,68 @@ n8n/workflow_daily_with_hotspot_aggregation.json
 ```
 
 当前 scoring 是可解释的规则分，适合先稳定数据流。后续可以用 Gemini/LLM 做语义质量、内容安全、商业转化潜力的高级评分，但默认仍应保留 rule-based fallback。
+
+## v1.5 Real API E2E Trial
+
+v1.5 用真实 Apify + DeepSeek 跑最小生产链路：
+
+```text
+Apify real hotspots
+↓
+aggregation and scoring
+↓
+hotspots
+↓
+DeepSeek topics
+↓
+DeepSeek content packages
+↓
+local compliance review
+↓
+mock image assets
+↓
+ready publish packages
+↓
+dashboard
+```
+
+本地 `.env` 需要配置这些变量，但不要把真实值写入 Git、README、SQL、测试或日志：
+
+```env
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+DEEPSEEK_API_KEY=
+APIFY_API_TOKEN=
+APIFY_ACTOR_ID=
+APIFY_ACTOR_INPUT_JSON={}
+IMAGE_PROVIDER=mock
+```
+
+已有 Supabase 数据库还需要先执行：
+
+```text
+sql/003_add_hotspot_scoring_fields.sql
+```
+
+先检查 readiness，不调用外部 API：
+
+```bash
+make real-readiness
+```
+
+真实试跑会调用 Apify 和 DeepSeek，默认 limit 为 3：
+
+```bash
+make real-e2e
+```
+
+成功后打开：
+
+```text
+http://localhost:8000/dashboard
+```
+
+注意：真实试跑不会调用 OpenAI Image、Gemini 或 Nano Banana，`IMAGE_PROVIDER` 应保持 `mock`。系统仍然不会自动发布小红书。
 
 ## GitHub 初次提交建议
 

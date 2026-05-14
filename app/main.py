@@ -110,6 +110,20 @@ def api_aggregate_hotspots(
     return _ok(aggregate_hotspots_fn(sources=sources.split(","), limit=limit, min_score=min_score))
 
 
+@app.get("/hotspots/schema-check")
+def api_hotspots_schema_check() -> dict[str, Any]:
+    from app.db import select_rows
+
+    required_fields = ["final_hotspot_score", "score_breakdown", "score_reasons", "source_count", "source_detail"]
+    try:
+        select_rows("hotspots", limit=1, order="final_hotspot_score.desc")
+    except Exception as exc:
+        raise RuntimeError(
+            "Hotspot scoring schema is not ready. Run sql/003_add_hotspot_scoring_fields.sql in Supabase."
+        ) from exc
+    return _ok({"required_fields": required_fields, "migration": "sql/003_add_hotspot_scoring_fields.sql"})
+
+
 @app.post("/topics/generate-from-hotspots")
 def api_generate_topics_from_hotspots(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, Any]:
     return _ok(generate_topics_from_hotspots(DeepSeekProvider(), limit))
@@ -152,18 +166,37 @@ def api_run_daily_workflow(
     aggregate_hotspots: bool = Query(default=False),
     hotspot_sources: str = Query(default="mock"),
     hotspot_min_score: float | None = Query(default=50, ge=0, le=100),
+    limit: int | None = Query(default=None, ge=1, le=5),
 ) -> dict[str, Any]:
-    summary = {
-        "hotspot_aggregation": aggregate_hotspots_fn(hotspot_sources.split(","), 20, hotspot_min_score)
-        if aggregate_hotspots
-        else None,
-        "hotspot_collection": collect_hotspots_from_provider(hotspot_provider, limit=20)
+    topic_limit = limit or 5
+    content_limit = limit or 3
+    review_limit = limit or 5
+    asset_limit = limit or 3
+    hotspot_aggregation = (
+        aggregate_hotspots_fn(hotspot_sources.split(","), limit or 20, hotspot_min_score) if aggregate_hotspots else None
+    )
+    hotspot_collection = (
+        collect_hotspots_from_provider(hotspot_provider, limit=limit or 20)
         if collect_hotspots and not aggregate_hotspots
-        else None,
-        "topics": generate_topics_from_hotspots(DeepSeekProvider(), limit=5),
-        "content": generate_content_packages(DeepSeekProvider(), limit=3),
-        "review": review_content_packages(limit=5),
-        "assets": generate_cover_assets(limit=3),
+        else None
+    )
+    topics = generate_topics_from_hotspots(DeepSeekProvider(), limit=topic_limit)
+    content = generate_content_packages(DeepSeekProvider(), limit=content_limit)
+    review = review_content_packages(limit=review_limit)
+    assets = generate_cover_assets(limit=asset_limit)
+    ready_publish_packages = get_ready_publish_packages(limit=5)
+    summary = {
+        "hotspot_aggregation": hotspot_aggregation,
+        "hotspot_collection": hotspot_collection,
+        "topics": topics,
+        "content": content,
+        "review": review,
+        "assets": assets,
+        "topics_generated": topics.get("created", 0),
+        "content_generated": content.get("created", 0),
+        "content_reviewed": review.get("processed", 0),
+        "assets_generated": assets.get("created", 0),
+        "ready_publish_packages": len(ready_publish_packages),
         "auto_publish": False,
     }
     return _ok(summary)

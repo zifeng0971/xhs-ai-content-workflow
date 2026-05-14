@@ -50,6 +50,12 @@ hotspots-aggregate-mock:
 hotspots-aggregate-dry:
 	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock,apify --limit 20 --min-score 60
 
+real-readiness:
+	. .venv/bin/activate && python scripts/check_real_api_readiness.py
+
+real-e2e:
+	. .venv/bin/activate && python scripts/run_real_e2e_trial.py --yes-call-real-api --limit 3
+
 deploy-check:
 	. .venv/bin/activate && python scripts/deployment_smoke_test.py --mode local
 

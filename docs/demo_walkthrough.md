@@ -33,6 +33,31 @@ source .venv/bin/activate
 python scripts/seed_demo_data.py --skip-llm
 ```
 
+### 真实端到端试跑演示流程
+
+真实试跑会小批量调用 Apify 和 DeepSeek，可能产生费用。确保 `IMAGE_PROVIDER=mock`，并且 Supabase 已执行 `sql/003_add_hotspot_scoring_fields.sql`。
+
+终端 1：
+
+```bash
+make run
+```
+
+终端 2：
+
+```bash
+make real-readiness
+make real-e2e
+```
+
+完成后打开：
+
+```text
+http://localhost:8000/dashboard
+```
+
+重点查看 `latest_hotspots`、`top_hotspots` 和 ready publish packages。这个流程不会调用 OpenAI Image、Gemini、Nano Banana，也不会自动发布小红书。
+
 ### 已验证部署 demo
 
 Render demo URL:
