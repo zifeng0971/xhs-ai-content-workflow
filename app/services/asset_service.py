@@ -77,18 +77,35 @@ def generate_cover_assets(
     limit: int = 3,
     image_provider: ImageProvider | None = None,
     storage_provider: StorageProvider | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     settings = get_settings()
     image_provider = image_provider or get_image_provider()
     storage_provider = storage_provider or get_storage_provider()
     packages = select_rows("content_packages", filters={"status": "eq.approved_for_asset"}, limit=limit)
     errors: list[dict[str, Any]] = []
-    created_count = 0
+    generated_count = 0
+    reused_count = 0
+    skipped_count = 0
     processed_count = 0
 
     for package in packages:
+        content_id = package.get("id")
+        if not content_id:
+            skipped_count += 1
+            continue
         try:
-            content_id = package["id"]
+            existing_cover_assets = [
+                asset
+                for asset in select_rows("assets", filters={"content_package_id": f"eq.{content_id}"}, limit=10)
+                if asset.get("asset_type") == "cover" and asset.get("status") == "created"
+            ]
+            if existing_cover_assets and not force:
+                update_row("content_packages", content_id, {"status": "asset_created"})
+                reused_count += 1
+                processed_count += 1
+                continue
+
             asset_id = str(uuid.uuid4())
             cover_text = package.get("cover_text") or {}
             main_title = cover_text.get("main") or package.get("title") or "心理测试"
@@ -117,9 +134,16 @@ def generate_cover_assets(
                 ],
             )
             update_row("content_packages", content_id, {"status": "asset_created"})
-            created_count += 1
+            generated_count += 1
             processed_count += 1
         except Exception as exc:
             errors.append({"content_package_id": package.get("id"), "error": str(exc)})
 
-    return {"processed": processed_count, "created": created_count, "errors": errors}
+    return {
+        "processed": processed_count,
+        "created": generated_count,
+        "generated": generated_count,
+        "reused": reused_count,
+        "skipped": skipped_count,
+        "errors": errors,
+    }

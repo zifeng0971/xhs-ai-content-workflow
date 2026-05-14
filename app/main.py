@@ -140,8 +140,11 @@ def api_review_content(limit: int = Query(default=5, ge=1, le=50)) -> dict[str, 
 
 
 @app.post("/assets/generate-cover")
-def api_generate_cover_assets(limit: int = Query(default=3, ge=1, le=20)) -> dict[str, Any]:
-    return _ok(generate_cover_assets(limit))
+def api_generate_cover_assets(
+    limit: int = Query(default=3, ge=1, le=20),
+    force: bool = Query(default=False),
+) -> dict[str, Any]:
+    return _ok(generate_cover_assets(limit, force=force))
 
 
 @app.get("/publish-packages/ready")
@@ -172,19 +175,28 @@ def api_run_daily_workflow(
     content_limit = limit or 3
     review_limit = limit or 5
     asset_limit = limit or 3
-    hotspot_aggregation = (
-        aggregate_hotspots_fn(hotspot_sources.split(","), limit or 20, hotspot_min_score) if aggregate_hotspots else None
-    )
-    hotspot_collection = (
-        collect_hotspots_from_provider(hotspot_provider, limit=limit or 20)
-        if collect_hotspots and not aggregate_hotspots
-        else None
-    )
-    topics = generate_topics_from_hotspots(DeepSeekProvider(), limit=topic_limit)
-    content = generate_content_packages(DeepSeekProvider(), limit=content_limit)
-    review = review_content_packages(limit=review_limit)
-    assets = generate_cover_assets(limit=asset_limit)
-    ready_publish_packages = get_ready_publish_packages(limit=5)
+    failed_steps: list[dict[str, str]] = []
+
+    def run_step(name: str, fn: Any) -> Any:
+        try:
+            return fn()
+        except Exception as exc:
+            failed_steps.append({"step": name, "error": str(exc)})
+            return None
+
+    hotspot_aggregation = run_step(
+        "hotspot_aggregation",
+        lambda: aggregate_hotspots_fn(hotspot_sources.split(","), limit or 20, hotspot_min_score),
+    ) if aggregate_hotspots else None
+    hotspot_collection = run_step(
+        "hotspot_collection",
+        lambda: collect_hotspots_from_provider(hotspot_provider, limit=limit or 20),
+    ) if collect_hotspots and not aggregate_hotspots else None
+    topics = run_step("topics", lambda: generate_topics_from_hotspots(DeepSeekProvider(), limit=topic_limit)) or {}
+    content = run_step("content", lambda: generate_content_packages(DeepSeekProvider(), limit=content_limit)) or {}
+    review = run_step("review", lambda: review_content_packages(limit=review_limit)) or {}
+    assets = run_step("assets", lambda: generate_cover_assets(limit=asset_limit, force=False)) or {}
+    ready_publish_packages = run_step("ready_publish_packages", lambda: get_ready_publish_packages(limit=5)) or []
     summary = {
         "hotspot_aggregation": hotspot_aggregation,
         "hotspot_collection": hotspot_collection,
@@ -196,7 +208,10 @@ def api_run_daily_workflow(
         "content_generated": content.get("created", 0),
         "content_reviewed": review.get("processed", 0),
         "assets_generated": assets.get("created", 0),
+        "reused_assets": assets.get("reused", 0),
+        "skipped_existing_assets": assets.get("reused", 0),
         "ready_publish_packages": len(ready_publish_packages),
+        "failed_steps": failed_steps,
         "auto_publish": False,
     }
     return _ok(summary)

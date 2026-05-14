@@ -50,6 +50,26 @@ make real-readiness
 make real-e2e
 ```
 
+如果真实试跑中途失败，优先用 resume 补跑，避免重复抓取 Apify 热点：
+
+```bash
+source .venv/bin/activate
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify
+```
+
+如果只想补跑后半段检查、审核、mock assets 和 ready packages，不触发 DeepSeek：
+
+```bash
+source .venv/bin/activate
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify --skip-llm
+```
+
+封面资产默认幂等：同一个 content package 已经有 `cover` asset 时会复用，不会重复生成。只有明确传入 `force=true` 才会重新生成：
+
+```bash
+curl -X POST "http://localhost:8000/assets/generate-cover?limit=3&force=true"
+```
+
 完成后打开：
 
 ```text

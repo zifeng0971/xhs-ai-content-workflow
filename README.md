@@ -684,6 +684,40 @@ http://localhost:8000/dashboard
 
 注意：真实试跑不会调用 OpenAI Image、Gemini 或 Nano Banana，`IMAGE_PROVIDER` 应保持 `mock`。系统仍然不会自动发布小红书。
 
+## v1.6 Workflow Idempotency and Resume
+
+v1.5 真实 E2E 已验证：Apify → hotspots → DeepSeek topics/content → review → mock assets → ready publish packages → dashboard。
+
+v1.6 增加资产幂等和可恢复试跑：
+
+- `content_package_id + asset_type=cover` 默认只生成一次。
+- 如果已有 cover asset，`/assets/generate-cover` 会复用并把 content package 推进到 `asset_created`。
+- `force=true` 才会重新生成封面。
+- `/workflow/run-daily` 的 assets 阶段默认使用幂等逻辑，并在 summary 返回 `reused_assets`、`skipped_existing_assets` 和 `failed_steps`。
+- E2E 脚本支持跳过 Apify 或 LLM，用于补跑后半段。
+
+安全补跑真实 E2E 后半段：
+
+```bash
+source .venv/bin/activate
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify
+```
+
+只补跑审核、mock asset、ready/dashboard 检查，不触发 DeepSeek：
+
+```bash
+source .venv/bin/activate
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify --skip-llm
+```
+
+强制重新生成封面：
+
+```bash
+curl -X POST "http://localhost:8000/assets/generate-cover?limit=3&force=true"
+```
+
+以上流程不会自动发布小红书。
+
 ## GitHub 初次提交建议
 
 当前仓库不自动添加远程、不自动 push。首次提交前建议：
@@ -710,7 +744,7 @@ grep -R "sk-" . --exclude-dir=.git --exclude=.env --exclude-dir=.venv
 
 ## 新增 API
 
-- `POST /assets/generate-cover?limit=3`
+- `POST /assets/generate-cover?limit=3&force=false`
 - `GET /publish-packages/ready?limit=5`
 - `POST /metrics/insert`
 - `POST /strategy/review`
