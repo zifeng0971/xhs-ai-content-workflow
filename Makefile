@@ -23,8 +23,7 @@ demo:
 	. .venv/bin/activate && python scripts/seed_demo_data.py
 
 dashboard:
-	@echo "Start API with: make run"
-	@echo "Then open: http://localhost:8000/dashboard"
+	python scripts/dev_server.py --kill-existing
 
 image-mock:
 	. .venv/bin/activate && python scripts/test_image_provider.py --provider mock

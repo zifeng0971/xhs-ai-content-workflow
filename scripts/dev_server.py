@@ -12,9 +12,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def resolve_python() -> str:
+    venv_python = ROOT / ".venv" / "bin" / "python"
+    if venv_python.exists():
+        return str(venv_python)
+    return sys.executable
+
+
 def build_uvicorn_command(port: int) -> list[str]:
     return [
-        sys.executable,
+        resolve_python(),
         "-m",
         "uvicorn",
         "app.main:app",
