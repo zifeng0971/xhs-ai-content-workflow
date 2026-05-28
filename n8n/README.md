@@ -6,7 +6,7 @@ Recommended workflow:
 
 - `n8n/workflow_daily_content_pipeline.json`
 - `n8n/workflow_daily_content_pipeline.md`
-- Optional Apify hotspot workflow: `n8n/workflow_daily_with_apify_hotspots.json`
+- Optional MediaCrawler hotspot workflow: `n8n/workflow_daily_with_hotspot_aggregation.json`
 - Optional hotspot aggregation workflow: `n8n/workflow_daily_with_hotspot_aggregation.json`
 
 Recommended minimal workflow:
@@ -49,16 +49,16 @@ n8n owns:
 - retry/notification routing
 - human review notification
 
-## Optional Apify Hotspot Source
+## Optional MediaCrawler Hotspot Source
 
-Apify can be used as an optional upstream hotspot collector. Keep the scraping configuration and API token in the FastAPI deployment environment, not inside n8n.
+MediaCrawler can be used as an optional upstream hotspot collector. Keep the scraping configuration and API token in the FastAPI deployment environment, not inside n8n.
 
 Optional workflow:
 
 ```text
 Schedule Trigger
 ↓
-HTTP Request POST /hotspots/collect?provider=apify&limit=20
+HTTP Request POST /hotspots/collect?provider=mediacrawler_xhs&limit=20
 ↓
 HTTP Request POST /workflow/run-daily
 ↓
@@ -78,7 +78,7 @@ Recommended production workflow:
 ```text
 Schedule Trigger
 ↓
-HTTP Request POST /hotspots/aggregate?sources=mock,apify&limit=20&min_score=60
+HTTP Request POST /hotspots/aggregate?sources=mock,mediacrawler_xhs&limit=20&min_score=60
 ↓
 HTTP Request POST /workflow/run-daily
 ↓
@@ -87,4 +87,4 @@ HTTP Request GET /publish-packages/ready
 Notify human reviewer
 ```
 
-Use `n8n/workflow_daily_with_hotspot_aggregation.json` when the backend environment is ready. Apify tokens remain backend environment variables; n8n still only schedules API calls and routes the human review notification.
+Use `n8n/workflow_daily_with_hotspot_aggregation.json` when the backend environment is ready. MediaCrawler tokens remain backend environment variables; n8n still only schedules API calls and routes the human review notification.

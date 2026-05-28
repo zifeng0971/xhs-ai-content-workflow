@@ -20,12 +20,17 @@ def clear_settings_cache() -> Iterator[None]:
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(
         "app.main.get_dashboard_summary",
-        lambda: {
+        lambda provider=None, min_score=None, category=None: {
             "counts": {},
+            "latest_raw_hotspots": [],
+            "latest_hotspots": [],
+            "top_hotspots": [],
             "latest_content": [],
             "latest_metrics": [],
             "latest_strategy_memory": [],
             "ready_publish_packages_count": 0,
+            "ready_publish_packages": [],
+            "quiz_products": [],
             "next_topics_count": 0,
             "next_topics": [],
         },

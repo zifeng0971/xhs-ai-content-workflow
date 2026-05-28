@@ -21,7 +21,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/hotspots/aggregate?sources=mock,apify&limit=20&min_score=60",
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/hotspots/aggregate?sources=mock,mediacrawler_xhs&limit=20&min_score=60",
         "options": {
           "timeout": 180000
         }

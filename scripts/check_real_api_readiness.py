@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,12 +13,10 @@ REQUIRED = [
     "SUPABASE_URL",
     "SUPABASE_SERVICE_ROLE_KEY",
     "DEEPSEEK_API_KEY",
-    "APIFY_API_TOKEN",
-    "APIFY_ACTOR_ID",
-    "APIFY_ACTOR_INPUT_JSON",
+    "MEDIACRAWLER_INGEST_API_TOKEN",
 ]
 
-OPTIONAL = ["APIFY_DATASET_LIMIT", "APIFY_REQUEST_TIMEOUT_SECONDS"]
+OPTIONAL = ["MEDIACRAWLER_PROJECT_DIR", "MEDIACRAWLER_OUTPUT_DIR", "MEDIACRAWLER_MAX_ITEMS"]
 
 
 def check_readiness() -> dict[str, Any]:
@@ -28,23 +25,13 @@ def check_readiness() -> dict[str, Any]:
         "SUPABASE_URL": settings.supabase_url,
         "SUPABASE_SERVICE_ROLE_KEY": settings.supabase_service_role_key,
         "DEEPSEEK_API_KEY": settings.deepseek_api_key,
-        "APIFY_API_TOKEN": settings.apify_api_token,
-        "APIFY_ACTOR_ID": settings.apify_actor_id,
-        "APIFY_ACTOR_INPUT_JSON": settings.apify_actor_input_json,
-        "APIFY_DATASET_LIMIT": settings.apify_dataset_limit,
-        "APIFY_REQUEST_TIMEOUT_SECONDS": settings.apify_request_timeout_seconds,
+        "MEDIACRAWLER_INGEST_API_TOKEN": settings.mediacrawler_ingest_api_token,
+        "MEDIACRAWLER_PROJECT_DIR": settings.mediacrawler_project_dir,
+        "MEDIACRAWLER_OUTPUT_DIR": settings.mediacrawler_output_dir,
+        "MEDIACRAWLER_MAX_ITEMS": str(settings.mediacrawler_max_items),
     }
     missing = [name for name in REQUIRED if not values.get(name)]
     warnings: list[str] = []
-
-    try:
-        actor_input = json.loads(settings.apify_actor_input_json or "")
-        if not isinstance(actor_input, dict):
-            missing.append("APIFY_ACTOR_INPUT_JSON")
-            warnings.append("APIFY_ACTOR_INPUT_JSON must be a JSON object.")
-    except json.JSONDecodeError:
-        missing.append("APIFY_ACTOR_INPUT_JSON")
-        warnings.append("APIFY_ACTOR_INPUT_JSON must be valid JSON.")
 
     if settings.image_provider.lower() != "mock":
         warnings.append("IMAGE_PROVIDER should be mock for this real E2E trial.")

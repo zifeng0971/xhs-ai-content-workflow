@@ -60,7 +60,7 @@ make image-openai-dry
 make storage-local
 make storage-supabase-dry
 make hotspots-mock
-make hotspots-apify-dry
+make hotspots-mediacrawler-dry
 make hotspots-aggregate-mock
 make hotspots-aggregate-dry
 make real-readiness
@@ -82,11 +82,11 @@ make real-e2e
 - `make storage-local`：测试本地 storage provider。
 - `make storage-supabase-dry`：初始化 Supabase storage provider，但不真实上传。
 - `make hotspots-mock`：测试 mock hotspot provider，不调用外部 API。
-- `make hotspots-apify-dry`：初始化 Apify hotspot provider 并检查配置状态，不调用真实 Apify。
+- `make hotspots-mediacrawler-dry`：初始化 MediaCrawler hotspot provider 并检查配置状态，不调用真实 MediaCrawler。
 - `make hotspots-aggregate-mock`：dry-run mock 热点聚合和评分，不写库、不调用外部 API。
-- `make hotspots-aggregate-dry`：dry-run mock+apify 聚合，跳过真实 Apify 调用。
+- `make hotspots-aggregate-dry`：dry-run mock+mediacrawler_xhs 聚合，跳过真实 MediaCrawler 调用。
 - `make real-readiness`：检查真实 E2E 需要的配置是否存在，不打印 secret、不调用外部 API。
-- `make real-e2e`：小批量真实调用 Apify 和 DeepSeek 跑端到端试验，可能产生费用。
+- `make real-e2e`：小批量真实调用 MediaCrawler 和 DeepSeek 跑端到端试验，可能产生费用。
 
 如果 `python3.11` 不存在，请先安装 Python 3.11；不要使用 `/tmp` 临时虚拟环境。
 
@@ -232,11 +232,25 @@ v0.4 仍不接小红书自动发布。人工审核和手动发布是当前合规
 
 ## Local Dashboard
 
-本地展示页面：
+本地开发统一启动最新版 Dashboard：
+
+```bash
+python scripts/dev_server.py --kill-existing
+```
+
+打开：
 
 ```text
-http://localhost:8000/dashboard
+http://127.0.0.1:8001/dashboard
 ```
+
+API Docs：
+
+```text
+http://127.0.0.1:8001/docs
+```
+
+如果看到老版页面，先重启 `dev_server` 并强刷浏览器。Dashboard 页头会显示 `app_version`、`process_id`、`started_at`、`current_port`，用于确认当前打开的是最新本地服务。
 
 Dashboard 展示：
 
@@ -253,13 +267,13 @@ Demo 运行：
 
 ```bash
 # 终端 1
-make run
+python scripts/dev_server.py --kill-existing
 
 # 终端 2
 make demo
 
 # 浏览器
-open http://localhost:8000/dashboard
+open http://127.0.0.1:8001/dashboard
 ```
 
 如果没有 DeepSeek/Supabase 完整配置，可以先运行：
@@ -267,6 +281,34 @@ open http://localhost:8000/dashboard
 ```bash
 source .venv/bin/activate
 python scripts/seed_demo_data.py --skip-llm
+```
+
+Quiz Product 的 Dashboard 手动生成默认使用 preview 模式：`QUIZ_GENERATION_DEFAULT_MODE=preview`、`QUIZ_PREVIEW_MODEL=deepseek-v4-flash`。Final/enhance 模式使用 `QUIZ_FINAL_MODEL=deepseek-v4-pro`。模型只用于生成测试商品内容；用户答题、提交、结果匹配和结果页渲染不会调用模型，结果页只读取预生成 profile，并用本地维度分数和相似度匹配生成展示。
+
+稳定演示 Quiz Product 可运行：
+
+```bash
+source .venv/bin/activate
+python scripts/seed_demo_quiz.py --base-url http://127.0.0.1:8001
+```
+
+如果 DeepSeek 长输出出现 `Response ended prematurely`，可以先关闭 API-level JSON response format、取消主动 `max_tokens`，并单套生成排查：
+
+```env
+DEEPSEEK_USE_RESPONSE_FORMAT=false
+DEEPSEEK_REQUEST_TIMEOUT_SECONDS=180
+DEEPSEEK_THINKING_ENABLED=true
+DEEPSEEK_REASONING_EFFORT=max
+QUIZ_GENERATION_MAX_TOKENS=
+```
+
+```bash
+python scripts/seed_three_demo_quizzes.py \
+  --base-url http://127.0.0.1:8001 \
+  --use-llm \
+  --force-regenerate \
+  --local-hotspot \
+  --only pet
 ```
 
 ## v0.5 OpenAI Image Provider
@@ -490,26 +532,30 @@ DASHBOARD_AUTH_TOKEN=your_token APP_BASE_URL=https://your-app.example.com make d
 
 不要把 `DASHBOARD_AUTH_TOKEN` 写入 Git、README、issue、PR、截图或日志。token 泄露后，应立刻在 Render 环境变量里轮换并重新部署。这是 demo auth，不是完整用户系统。
 
-## v1.2 Apify Hotspot Collector
+## v1.2 MediaCrawler Hotspot Collector
 
 v1.2 把人工 seed 热点升级为 provider-based hotspot collection：
 
 ```text
-Apify -> hotspots -> topics -> content
+MediaCrawler -> hotspots -> topics -> content
 ```
 
 本机开发和测试仍优先使用 `mock` provider；`manual` 表示保留人工 `/hotspots/seed` 流程，不自动采集。
 
-默认仍不调用真实 Apify。配置项：
+MediaCrawler 已替代旧的第三方采集 provider。配置项：
 
 ```env
 HOTSPOT_PROVIDER=manual
-APIFY_API_TOKEN=
-APIFY_ACTOR_ID=
-APIFY_ACTOR_INPUT_JSON={}
-APIFY_DATASET_LIMIT=20
-APIFY_REQUEST_TIMEOUT_SECONDS=120
-HOTSPOT_SOURCE_WEIGHTS_JSON={"mock":1.0,"apify":1.0,"manual":0.8}
+MEDIACRAWLER_ENABLED=true
+MEDIACRAWLER_PROJECT_DIR=external/MediaCrawler
+MEDIACRAWLER_OUTPUT_DIR=data/mediacrawler/xhs
+MEDIACRAWLER_PLATFORM=xhs
+MEDIACRAWLER_CRAWL_TYPE=search
+MEDIACRAWLER_LOGIN_TYPE=qrcode
+MEDIACRAWLER_SAVE_OPTION=json
+MEDIACRAWLER_MAX_ITEMS=30
+MEDIACRAWLER_INGEST_API_TOKEN=
+HOTSPOT_SOURCE_WEIGHTS_JSON={"mock":1.0,"mediacrawler_xhs":1.0,"manual":0.8}
 HOTSPOT_MIN_SCORE=0
 HOTSPOT_DEDUPE_SIMILARITY_THRESHOLD=0.85
 ```
@@ -517,17 +563,17 @@ HOTSPOT_DEDUPE_SIMILARITY_THRESHOLD=0.85
 Render 环境变量示例：
 
 ```env
-HOTSPOT_PROVIDER=apify
-APIFY_API_TOKEN=<secret>
-APIFY_ACTOR_ID=<actor id>
-APIFY_ACTOR_INPUT_JSON=<json string>
+HOTSPOT_PROVIDER=mediacrawler_xhs
+MEDIACRAWLER_INGEST_API_TOKEN=<secret>
+MEDIACRAWLER_PROJECT_DIR=external/MediaCrawler
+MEDIACRAWLER_OUTPUT_DIR=data/mediacrawler/xhs
 ```
 
 新增 API：
 
 ```bash
 curl -X POST "http://localhost:8000/hotspots/collect?provider=mock&limit=10"
-curl -X POST "http://localhost:8000/hotspots/collect?provider=apify&limit=20"
+curl -X POST "http://localhost:8000/hotspots/collect?provider=mediacrawler_xhs&limit=20"
 curl -X POST "http://localhost:8000/workflow/run-daily?collect_hotspots=true&hotspot_provider=mock"
 ```
 
@@ -535,23 +581,25 @@ curl -X POST "http://localhost:8000/workflow/run-daily?collect_hotspots=true&hot
 
 ```bash
 make hotspots-mock
-make hotspots-apify-dry
+make hotspots-mediacrawler-dry
 ```
 
-真实 Apify 调用必须显式 opt-in：
+采集和导入：
 
 ```bash
 source .venv/bin/activate
-python scripts/test_hotspot_provider.py --provider apify --yes-call-real-api --limit 20
+python scripts/run_mediacrawler_xhs_collect.py --keywords "恋爱测试,MBTI,原生家庭,职场人格,宠物人格,两性关系"
+python scripts/import_mediacrawler_xhs_output.py --file data/mediacrawler/xhs/<output>.json --dry-run --limit 20
+python scripts/import_mediacrawler_xhs_output.py --file data/mediacrawler/xhs/<output>.json --push --api-base-url http://localhost:8000 --token "$MEDIACRAWLER_INGEST_API_TOKEN"
 ```
 
 n8n 可选 workflow:
 
 ```text
-n8n/workflow_daily_with_apify_hotspots.json
+n8n/workflow_daily_with_hotspot_aggregation.json
 ```
 
-详细说明见 `docs/hotspot_collection.md`。不要把 `APIFY_API_TOKEN` 写入 Git、README、SQL、测试或日志。
+详细说明见 `docs/hotspot_collection.md`。不要把 `MEDIACRAWLER_INGEST_API_TOKEN` 写入 Git、README、SQL、测试或日志。
 
 建议先用公开热榜或公开内容源验证 actor 输出结构，不建议一开始抓需要复杂登录态、强风控或敏感账号权限的平台。
 
@@ -560,7 +608,7 @@ n8n/workflow_daily_with_apify_hotspots.json
 v1.3 在单源 collection 之后增加多源聚合与 rule-based 评分：
 
 ```text
-Apify/mock sources -> aggregation -> hotspots -> topics -> content
+MediaCrawler/mock sources -> aggregation -> hotspots -> topics -> content
 ```
 
 `collect` 和 `aggregate` 的区别：
@@ -572,7 +620,7 @@ Apify/mock sources -> aggregation -> hotspots -> topics -> content
 
 ```bash
 curl -X POST "http://localhost:8000/hotspots/aggregate?sources=mock&limit=10"
-curl -X POST "http://localhost:8000/hotspots/aggregate?sources=mock,apify&limit=20&min_score=60"
+curl -X POST "http://localhost:8000/hotspots/aggregate?sources=mock,mediacrawler_xhs&limit=20&min_score=60"
 curl -X POST "http://localhost:8000/workflow/run-daily?aggregate_hotspots=true&hotspot_sources=mock&hotspot_min_score=50"
 ```
 
@@ -580,10 +628,11 @@ curl -X POST "http://localhost:8000/workflow/run-daily?aggregate_hotspots=true&h
 
 ```text
 final_hotspot_score =
-0.35 * trend_score
-+ 0.25 * emotion_score
+0.25 * heat_score
++ 0.25 * controversy_score
 + 0.25 * testability_score
-+ 0.15 * commercial_score
++ 0.15 * commercial_fit_score
+- 0.20 * risk_score
 ```
 
 再乘以 `HOTSPOT_SOURCE_WEIGHTS_JSON` 中的 source weight，并限制到 0-100。
@@ -594,7 +643,7 @@ v1.4 将热点评分从临时字段升级为正式 schema：
 
 - `heat_score`：provider 返回的原始热度或趋势热度。
 - `final_hotspot_score`：综合可用性得分，用于排序进入 topics/content 链路。
-- `score_breakdown`：`trend_score`、`emotion_score`、`testability_score`、`commercial_score`、`source_weight`。
+- `score_breakdown`：`heat_score`、`controversy_score`、`testability_score`、`commercial_fit_score`、`risk_score`、`source_weight`。
 - `score_reasons`：规则命中的可解释打分理由。
 - `source_count`：聚合后来源数量。
 - `source_detail`：来源列表、来源权重和重复合并信息。
@@ -603,6 +652,7 @@ v1.4 将热点评分从临时字段升级为正式 schema：
 
 ```text
 sql/003_add_hotspot_scoring_fields.sql
+sql/004_create_raw_hotspots.sql
 ```
 
 新建数据库仍可直接执行 `sql/001_init_schema.sql`。
@@ -624,10 +674,10 @@ n8n/workflow_daily_with_hotspot_aggregation.json
 
 ## v1.5 Real API E2E Trial
 
-v1.5 用真实 Apify + DeepSeek 跑最小生产链路：
+v1.5 用真实 MediaCrawler + DeepSeek 跑最小生产链路：
 
 ```text
-Apify real hotspots
+MediaCrawler real hotspots
 ↓
 aggregation and scoring
 ↓
@@ -652,9 +702,21 @@ dashboard
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 DEEPSEEK_API_KEY=
-APIFY_API_TOKEN=
-APIFY_ACTOR_ID=
-APIFY_ACTOR_INPUT_JSON={}
+DEEPSEEK_REQUEST_TIMEOUT_SECONDS=180
+DEEPSEEK_USE_RESPONSE_FORMAT=true
+DEEPSEEK_THINKING_ENABLED=true
+DEEPSEEK_REASONING_EFFORT=max
+QUIZ_GENERATION_DEFAULT_MODE=preview
+QUIZ_GENERATION_MODEL=deepseek-v4-flash
+QUIZ_PREVIEW_MODEL=deepseek-v4-flash
+QUIZ_FINAL_MODEL=deepseek-v4-pro
+QUIZ_PREVIEW_JOB_TIMEOUT_SECONDS=300
+QUIZ_FINAL_JOB_TIMEOUT_SECONDS=1200
+LLM_STAGE_TIMEOUT_SECONDS=90
+LLM_STAGE_MAX_RETRIES=1
+MEDIACRAWLER_INGEST_API_TOKEN=
+MEDIACRAWLER_PROJECT_DIR=external/MediaCrawler
+MEDIACRAWLER_OUTPUT_DIR=data/mediacrawler/xhs
 IMAGE_PROVIDER=mock
 ```
 
@@ -670,7 +732,7 @@ sql/003_add_hotspot_scoring_fields.sql
 make real-readiness
 ```
 
-真实试跑会调用 Apify 和 DeepSeek，默认 limit 为 3：
+真实试跑会调用 MediaCrawler 和 DeepSeek，默认 limit 为 3：
 
 ```bash
 make real-e2e
@@ -686,7 +748,7 @@ http://localhost:8000/dashboard
 
 ## v1.6 Workflow Idempotency and Resume
 
-v1.5 真实 E2E 已验证：Apify → hotspots → DeepSeek topics/content → review → mock assets → ready publish packages → dashboard。
+v1.5 真实 E2E 已验证：MediaCrawler → hotspots → DeepSeek topics/content → review → mock assets → ready publish packages → dashboard。
 
 v1.6 增加资产幂等和可恢复试跑：
 
@@ -694,20 +756,20 @@ v1.6 增加资产幂等和可恢复试跑：
 - 如果已有 cover asset，`/assets/generate-cover` 会复用并把 content package 推进到 `asset_created`。
 - `force=true` 才会重新生成封面。
 - `/workflow/run-daily` 的 assets 阶段默认使用幂等逻辑，并在 summary 返回 `reused_assets`、`skipped_existing_assets` 和 `failed_steps`。
-- E2E 脚本支持跳过 Apify 或 LLM，用于补跑后半段。
+- E2E 脚本支持跳过 MediaCrawler 或 LLM，用于补跑后半段。
 
 安全补跑真实 E2E 后半段：
 
 ```bash
 source .venv/bin/activate
-python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-collection
 ```
 
 只补跑审核、mock asset、ready/dashboard 检查，不触发 DeepSeek：
 
 ```bash
 source .venv/bin/activate
-python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify --skip-llm
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-collection --skip-llm
 ```
 
 强制重新生成封面：

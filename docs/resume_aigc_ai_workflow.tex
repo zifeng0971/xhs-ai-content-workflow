@@ -1,0 +1,79 @@
+\documentclass[10pt,a4paper]{ctexart}
+
+\usepackage[margin=1.35cm]{geometry}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{tabularx}
+
+\definecolor{accent}{HTML}{1F4E79}
+\definecolor{textgray}{HTML}{444444}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2pt}
+\setlist[itemize]{leftmargin=1.1em, itemsep=2pt, topsep=2pt}
+\titleformat{\section}{\large\bfseries\color{accent}}{}{0em}{}[\titlerule]
+\titlespacing*{\section}{0pt}{7pt}{4pt}
+
+\newcommand{\resumeName}[1]{{\LARGE\bfseries #1}}
+\newcommand{\role}[1]{{\bfseries #1}}
+\newcommand{\meta}[1]{{\color{textgray}\small #1}}
+\newcommand{\project}[3]{\textbf{#1}\hfill \meta{#2}\\ \meta{#3}}
+\newcommand{\entry}[3]{\textbf{#1}\hfill \meta{#2}\\ \meta{#3}}
+
+\begin{document}
+
+\begin{center}
+  \resumeName{冶子丰}\\
+  \vspace{3pt}
+  \meta{
+  手机：18874013916 \quad
+  邮箱：\href{mailto:yzf1291229903@gmail.com}{yzf1291229903@gmail.com}
+  }\\
+  \vspace{2pt}
+  \textbf{求职意向：AIGC 产品 / AI 应用 / Agent Workflow 日常实习 \quad 可实习 6 个月}
+\end{center}
+
+\section*{个人优势}
+\begin{itemize}
+  \item 面向 AIGC 内容生产、AI Agent 编排、AI Workflow 和 AI 应用产品化方向，能从用户场景出发拆解需求，并落到 Prompt / Schema、后端 API、工作流调度和 Demo 展示。
+  \item 熟悉 FastAPI、Python、Supabase / PostgreSQL、n8n、LLM Provider 抽象、结构化 JSON 生成、质量审核、人审队列和数据反馈闭环。
+  \item 关注 AI 产品的可落地性：将自动化边界控制在“生成、审核、素材和发布包准备”，保留人工确认环节，兼顾内容质量、平台规则和实际运营风险。
+\end{itemize}
+
+\section*{教育经历}
+\entry{湖南大学}{预计 2027.06 毕业}{生物医学工程 / 本科 \quad GPA：3.7 / 4.0}
+\begin{itemize}
+  \item 相关方向：AI 应用产品、AIGC 内容生成、Agent Workflow、数据驱动内容增长、后端 API 与自动化工作流。
+\end{itemize}
+
+\section*{项目经历}
+\project{小红书类心理测试 AIGC 内容自动化工作流}{2026.05 -- 至今}{个人项目 / AIGC 产品原型 / FastAPI + n8n + Supabase + DeepSeek + MediaCrawler}
+\begin{itemize}
+  \item \textbf{Situation：} 小红书内容运营中，热点发现、选题策划、测试题生成、封面素材、合规检查、发布前整理和复盘往往分散在多个工具中，人工重复劳动高，且难以把内容表现反向沉淀为下一轮选题策略。
+  \item \textbf{Task：} 设计一个面向 AIGC 内容团队的 API-first 产品原型，把“热点采集 $\rightarrow$ 主题发现 $\rightarrow$ 心理测试产品生成 $\rightarrow$ 合规审核 $\rightarrow$ 素材生成 $\rightarrow$ 人工发布包 $\rightarrow$ metrics 反馈 $\rightarrow$ strategy memory”的链路串成可演示、可测试、可扩展的 AI Workflow。
+  \item \textbf{Action：} 使用 FastAPI 承载核心业务状态机和 service 层，将 n8n 定位为轻量调度器；设计 LLM、图片、存储、热点采集 Provider 抽象，支持 DeepSeek 文本生成、mock / OpenAI / Nano Banana 图片生成、本地 / Supabase Storage、MediaCrawler 小红书热点导入等能力可替换。
+  \item \textbf{Action：} 搭建多 Agent 生成链路，拆分 Theme Discovery、Product Designer、Question Writer、Result Profile Writer、Quality Critic、Repair Agent、XHS Promotion Writer 等角色，使用 Pydantic Schema 约束结构化输出，并通过分阶段生成、质量审查和修复机制降低 LLM 输出不可控风险。
+  \item \textbf{Action：} 实现热点聚合、去重、来源加权和评分逻辑，将 MediaCrawler 输出写入 raw\_hotspots，再归一化为可用于选题生成的 hotspots；设计 content score、strategy\_memory、next topics 等反馈模块，让内容表现数据参与下一轮 Prompt 上下文。
+  \item \textbf{Result：} 形成可本地运行和部署演示的 AI Workflow：支持 \texttt{make demo} 生成 Dashboard 展示数据，支持 \texttt{make real-e2e} 小批量真实调用 MediaCrawler 和 DeepSeek 进行端到端试跑，提供 \texttt{/dashboard}、\texttt{/docs}、\texttt{/workflow/run-daily}、\texttt{/publish-packages/ready} 等演示入口。
+  \item \textbf{最终期待成品：} 面向内容运营 / 增长团队的一站式 AIGC 内容生产控制台：运营只需配置主题方向和账号约束，系统自动抓取热点、生成可编辑心理测试、产出小红书文案与封面、进入人工审核发布队列，并用真实互动数据持续优化下一轮选题策略。
+\end{itemize}
+
+\section*{核心能力与关键词}
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\textbf{AI 产品} & AIGC 产品原型、用户场景拆解、内容生产链路设计、人机协同审核、Demo 设计、产品闭环表达 \\
+\textbf{AI 应用} & LLM 应用开发、Prompt Engineering、结构化输出、AI Agent 编排、AIGC 内容生成、质量评估与自动修复 \\
+\textbf{工作流} & Agent Workflow、n8n 自动化、API-first 架构、任务调度、状态机、Feedback Loop、策略记忆 \\
+\textbf{后端} & Python、FastAPI、Pydantic、pytest、REST API、Provider Pattern、Docker、Render 部署 \\
+\textbf{数据与平台} & Supabase / PostgreSQL、Storage、MediaCrawler、小红书热点采集、指标回流、数据归一化与去重评分 \\
+\end{tabularx}
+
+\section*{补充信息}
+\begin{itemize}
+  \item 可实习时间：日常实习，可连续实习 6 个月。
+  \item 作品集 / Demo / GitHub：可在投递前补充项目在线地址、录屏链接或仓库地址。
+\end{itemize}
+
+\end{document}

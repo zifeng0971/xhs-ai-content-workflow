@@ -11,6 +11,14 @@ def collect_hotspots_from_provider(provider_name: str | None = None, limit: int 
     provider_label = normalize_hotspot_provider_name(provider_name)
     provider = get_hotspot_provider(provider_label)
     raw_items = provider.collect(limit=limit)
+    return collect_hotspots_from_items(raw_items, provider_label, limit)
+
+
+def collect_hotspots_from_items(
+    raw_items: list[dict[str, Any]],
+    provider_label: str,
+    limit: int = 20,
+) -> dict[str, Any]:
     if not raw_items:
         return {
             "provider": provider_label,

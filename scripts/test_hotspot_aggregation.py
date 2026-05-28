@@ -18,12 +18,7 @@ def main() -> None:
     args = parser.parse_args()
 
     requested_sources = normalize_sources(args.sources.split(","))
-    dry_sources = [source for source in requested_sources if source != "apify"]
-    skipped_sources = [source for source in requested_sources if source == "apify"]
-    if not dry_sources:
-        dry_sources = ["manual"]
-
-    candidates = build_aggregation_candidates(dry_sources, limit=args.limit)
+    candidates = build_aggregation_candidates(requested_sources, limit=args.limit)
     filtered = [item for item in candidates["items"] if item["final_hotspot_score"] >= args.min_score]
     top_hotspots = [
         {
@@ -35,10 +30,7 @@ def main() -> None:
     ]
 
     print(f"requested_sources: {','.join(requested_sources)}")
-    print(f"dry_run_sources: {','.join(dry_sources)}")
-    if skipped_sources:
-        print(f"skipped_external_sources: {','.join(skipped_sources)}")
-        print("apify dry run only; this script does not call external Apify APIs.")
+    print(f"dry_run_sources: {','.join(requested_sources)}")
     print(f"collected: {candidates['collected']}")
     print(f"deduped: {len(candidates['items'])}")
     print(f"filtered_low_score: {len(candidates['items']) - len(filtered)}")

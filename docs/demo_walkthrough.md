@@ -35,7 +35,7 @@ python scripts/seed_demo_data.py --skip-llm
 
 ### 真实端到端试跑演示流程
 
-真实试跑会小批量调用 Apify 和 DeepSeek，可能产生费用。确保 `IMAGE_PROVIDER=mock`，并且 Supabase 已执行 `sql/003_add_hotspot_scoring_fields.sql`。
+真实试跑会小批量调用 MediaCrawler 和 DeepSeek，可能产生费用。确保 `IMAGE_PROVIDER=mock`，并且 Supabase 已执行 `sql/003_add_hotspot_scoring_fields.sql`。
 
 终端 1：
 
@@ -50,18 +50,18 @@ make real-readiness
 make real-e2e
 ```
 
-如果真实试跑中途失败，优先用 resume 补跑，避免重复抓取 Apify 热点：
+如果真实试跑中途失败，优先用 resume 补跑，避免重复抓取 MediaCrawler 热点：
 
 ```bash
 source .venv/bin/activate
-python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-collection
 ```
 
 如果只想补跑后半段检查、审核、mock assets 和 ready packages，不触发 DeepSeek：
 
 ```bash
 source .venv/bin/activate
-python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify --skip-llm
+python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-collection --skip-llm
 ```
 
 封面资产默认幂等：同一个 content package 已经有 `cover` asset 时会复用，不会重复生成。只有明确传入 `force=true` 才会重新生成：

@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
-from app.providers.apify_hotspot import ApifyHotspotProvider
+from app.providers.mediacrawler_xhs import to_raw_hotspot_item
 from app.providers.hotspot_factory import get_hotspot_provider
 from app.providers.mock_hotspot import MockHotspotProvider
 
@@ -26,30 +26,31 @@ def test_manual_hotspot_provider_is_noop(monkeypatch) -> None:
         get_settings.cache_clear()
 
 
-def test_apify_normalize_skips_items_without_keyword() -> None:
-    assert ApifyHotspotProvider.normalize_item({"raw_text": ""}) is None
+def test_mediacrawler_normalize_builds_dedupe_key_without_keyword() -> None:
+    record = to_raw_hotspot_item({"raw_text": ""})
+
+    assert record["provider"] == "mediacrawler_xhs"
+    assert record["dedupe_key"]
 
 
-def test_apify_normalize_maps_common_fields() -> None:
-    record = ApifyHotspotProvider.normalize_item(
+def test_mediacrawler_normalize_maps_common_fields() -> None:
+    record = to_raw_hotspot_item(
         {
+            "note_id": "note-1",
             "title": " #高敏感人格 ",
-            "description": "公开内容摘要",
-            "views": "1,234",
-            "channel": "psychology",
-            "sentiment": "curiosity",
+            "desc": "公开内容摘要",
+            "liked_count": "1,234",
+            "collected_count": "10",
+            "nickname": "作者",
         }
     )
 
-    assert record == {
-        "keyword": "高敏感人格",
-        "source": "apify",
-        "raw_title": "#高敏感人格",
-        "raw_text": "公开内容摘要",
-        "heat_score": 1234.0,
-        "category": "psychology",
-        "emotion_tag": "curiosity",
-    }
+    assert record["source_id"] == "note-1"
+    assert record["raw_title"] == " #高敏感人格 "
+    assert record["raw_text"] == "公开内容摘要"
+    assert record["raw_author_name"] == "作者"
+    assert record["raw_like_count"] == 1234.0
+    assert record["raw_collect_count"] == 10.0
 
 
 def test_collect_hotspots_default_manual_uses_unified_response(monkeypatch) -> None:

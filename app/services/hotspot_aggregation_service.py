@@ -13,10 +13,11 @@ def aggregate_hotspots(
     sources: list[str] | None = None,
     limit: int = 20,
     min_score: float | None = None,
+    allow_public_fetch: bool = False,
 ) -> dict[str, Any]:
     source_names = normalize_sources(sources)
     score_floor = get_settings().hotspot_min_score if min_score is None else min_score
-    candidates = build_aggregation_candidates(source_names, limit)
+    candidates = build_aggregation_candidates(source_names, limit, allow_public_fetch=allow_public_fetch)
     filtered = [item for item in candidates["items"] if item["final_hotspot_score"] >= score_floor]
     filtered_low_score = len(candidates["items"]) - len(filtered)
 
@@ -34,12 +35,22 @@ def aggregate_hotspots(
     }
 
 
-def build_aggregation_candidates(sources: list[str], limit: int = 20) -> dict[str, Any]:
+def build_aggregation_candidates(
+    sources: list[str],
+    limit: int = 20,
+    allow_public_fetch: bool = False,
+) -> dict[str, Any]:
     weights = get_source_weights()
     collected = 0
     merged: dict[str, dict[str, Any]] = {}
 
     for source in sources:
+        if source == "playwright_local" and not allow_public_fetch:
+            raise RuntimeError(
+                "playwright_local aggregation requires explicit public-page fetch. "
+                "Use /hotspots/collect-playwright?yes_fetch_public_page=true first, "
+                "or call /hotspots/aggregate with yes_fetch_public_page=true."
+            )
         provider = get_hotspot_provider(source)
         items = provider.collect(limit=limit)
         collected += len(items)

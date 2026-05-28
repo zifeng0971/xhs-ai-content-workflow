@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from app.config import get_settings
-from app.providers.apify_hotspot import ApifyHotspotProvider
 from app.providers.hotspot_base import HotspotProvider
+from app.providers.mediacrawler_xhs import MediaCrawlerXhsProvider
 from app.providers.mock_hotspot import MockHotspotProvider
+from app.providers.playwright_hotspot import PlaywrightHotspotProvider
 
 
 class ManualHotspotProvider(HotspotProvider):
@@ -22,6 +23,8 @@ def get_hotspot_provider(provider_name: str | None = None) -> HotspotProvider:
         return ManualHotspotProvider()
     if normalized == "mock":
         return MockHotspotProvider()
-    if normalized == "apify":
-        return ApifyHotspotProvider(get_settings())
+    if normalized == "mediacrawler_xhs":
+        return MediaCrawlerXhsProvider()
+    if normalized == "playwright_local":
+        return PlaywrightHotspotProvider(get_settings())
     raise ValueError(f"Unsupported hotspot provider: {normalized}")

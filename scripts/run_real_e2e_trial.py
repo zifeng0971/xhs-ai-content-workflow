@@ -69,10 +69,10 @@ def call(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run a small real Apify + DeepSeek E2E trial through FastAPI.")
-    parser.add_argument("--yes-call-real-api", action="store_true", help="Required to allow real Apify and DeepSeek calls.")
-    parser.add_argument("--resume", action="store_true", help="Resume a previous trial from existing DB state; implies --skip-apify.")
-    parser.add_argument("--skip-apify", action="store_true", help="Skip Apify hotspot aggregation.")
+    parser = argparse.ArgumentParser(description="Run a small MediaCrawler + DeepSeek E2E trial through FastAPI.")
+    parser.add_argument("--yes-call-real-api", action="store_true", help="Required to allow DeepSeek calls.")
+    parser.add_argument("--resume", action="store_true", help="Resume a previous trial from existing DB state.")
+    parser.add_argument("--skip-collection", action="store_true", help="Skip hotspot collection/aggregation.")
     parser.add_argument("--skip-llm", action="store_true", help="Skip DeepSeek topic/content generation and only run review/assets/ready/dashboard checks.")
     parser.add_argument("--limit", type=int, default=3)
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
@@ -108,9 +108,9 @@ def main() -> None:
     args = parser.parse_args()
 
     limit = max(1, min(args.limit, 5))
-    skip_apify = args.skip_apify or args.resume
+    skip_collection = args.skip_collection or args.resume
     if not args.yes_call_real_api:
-        print("Refusing to call real APIs. Re-run with --yes-call-real-api to call Apify and DeepSeek.")
+        print("Refusing to call real APIs. Re-run with --yes-call-real-api to call DeepSeek.")
         raise SystemExit(1)
 
     readiness = check_readiness()
@@ -126,17 +126,17 @@ def main() -> None:
     call(base_url, "hotspot schema check", "GET", "/hotspots/schema-check", timeout=30)
 
     aggregate: dict[str, Any] = {"skipped": True, "collected": 0, "inserted": 0}
-    if skip_apify:
-        print("aggregate real Apify hotspots: skipped")
+    if skip_collection:
+        print("aggregate MediaCrawler hotspots: skipped")
     else:
         aggregate = call(
             base_url,
-            "aggregate real Apify hotspots",
+            "aggregate MediaCrawler hotspots",
             "POST",
-            f"/hotspots/aggregate?sources=apify&limit={limit}&min_score=0",
+            f"/hotspots/aggregate?sources=mediacrawler_xhs&limit={limit}&min_score=0",
             timeout=420,
         )
-        print_step_summary("aggregate real Apify hotspots", aggregate)
+        print_step_summary("aggregate MediaCrawler hotspots", aggregate)
 
     if args.skip_llm:
         review = call(base_url, "review existing content", "POST", f"/content/review?limit={limit}", timeout=120)
@@ -195,7 +195,7 @@ if __name__ == "__main__":
     except Exception as exc:
         print(f"real E2E trial stopped: {exc}", file=sys.stderr)
         print(
-            "next suggested command: python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-apify",
+            "next suggested command: python scripts/run_real_e2e_trial.py --yes-call-real-api --resume --skip-collection",
             file=sys.stderr,
         )
         raise SystemExit(1)

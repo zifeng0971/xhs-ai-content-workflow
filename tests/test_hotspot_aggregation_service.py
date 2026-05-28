@@ -72,7 +72,7 @@ def test_aggregate_hotspots_writes_schema_score_fields(monkeypatch) -> None:
 def test_hotspot_aggregate_api_uses_unified_response(monkeypatch) -> None:
     monkeypatch.setattr(
         "app.main.aggregate_hotspots_fn",
-        lambda sources, limit, min_score: {
+        lambda sources, limit, min_score, allow_public_fetch=False: {
             "sources": sources,
             "collected": 0,
             "deduped": 0,

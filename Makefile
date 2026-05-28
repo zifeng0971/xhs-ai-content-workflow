@@ -41,14 +41,23 @@ storage-supabase-dry:
 hotspots-mock:
 	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider mock
 
-hotspots-apify-dry:
-	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider apify
+hotspots-mediacrawler-dry:
+	. .venv/bin/activate && python scripts/test_hotspot_provider.py --provider mediacrawler_xhs
 
 hotspots-aggregate-mock:
 	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock --limit 10
 
 hotspots-aggregate-dry:
-	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock,apify --limit 20 --min-score 60
+	. .venv/bin/activate && python scripts/test_hotspot_aggregation.py --sources mock,mediacrawler_xhs --limit 20 --min-score 60
+
+mediacrawler-collect:
+	. .venv/bin/activate && python scripts/run_mediacrawler_xhs_collect.py
+
+hotspots-playwright-dry:
+	. .venv/bin/activate && python scripts/test_playwright_hotspot_provider.py
+
+hotspots-playwright-example:
+	. .venv/bin/activate && PLAYWRIGHT_ALLOWED_DOMAINS_JSON='["example.com"]' python scripts/test_playwright_hotspot_provider.py --url "https://example.com" --yes-fetch-public-page --limit 5
 
 real-readiness:
 	. .venv/bin/activate && python scripts/check_real_api_readiness.py

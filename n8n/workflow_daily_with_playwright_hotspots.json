@@ -1,5 +1,5 @@
 {
-  "name": "xhs-ai-content-workflow daily pipeline with Apify hotspots",
+  "name": "xhs-ai-content-workflow daily pipeline with local Playwright hotspots",
   "nodes": [
     {
       "parameters": {
@@ -21,13 +21,13 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/hotspots/collect?provider=apify&limit=20",
+        "url": "={{ $env.APP_BASE_URL || 'http://host.docker.internal:8000' }}/hotspots/collect-playwright?yes_fetch_public_page=true&limit=20",
         "options": {
           "timeout": 180000
         }
       },
-      "id": "collect-apify-hotspots",
-      "name": "POST /hotspots/collect Apify",
+      "id": "collect-playwright-hotspots",
+      "name": "POST /hotspots/collect-playwright",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [-620, 0]
@@ -82,9 +82,9 @@
   ],
   "connections": {
     "Schedule Trigger": {
-      "main": [[{"node": "POST /hotspots/collect Apify", "type": "main", "index": 0}]]
+      "main": [[{"node": "POST /hotspots/collect-playwright", "type": "main", "index": 0}]]
     },
-    "POST /hotspots/collect Apify": {
+    "POST /hotspots/collect-playwright": {
       "main": [[{"node": "POST /workflow/run-daily", "type": "main", "index": 0}]]
     },
     "POST /workflow/run-daily": {
@@ -98,6 +98,6 @@
     "executionOrder": "v1"
   },
   "pinData": {},
-  "versionId": "v1.2-apify-hotspots",
+  "versionId": "v1.7-playwright-local-hotspots",
   "tags": []
 }
