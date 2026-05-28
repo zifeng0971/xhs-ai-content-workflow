@@ -341,7 +341,11 @@ def _run_staged_generation(
                 "promotion",
                 context,
                 f"根据 plan 生成小红书推广包。plan JSON：{json.dumps(plan, ensure_ascii=False)}\n"
-                "输出 JSON object：{\"xhs_promotion_package\":{note_title_candidates,note_opening,note_body,soft_product_hook,comment_bait,cover_text_candidates,hashtags,product_card_title,product_card_description}}。",
+                "先写一篇正常小红书笔记，再在最后轻轻挂测试入口。"
+                "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style}}。"
+                "title 像普通小红书笔记标题，围绕生活痛点、情绪共鸣、关系困惑、性格观察或职场状态。"
+                "body_main 是正常笔记正文，包含具体生活场景或情绪观察，不包含链接提示，也不要提测试/链接/点击/入口/体验/产品/平台/我们。"
+                "link_hint 是最后一句低调入口提示，可以轻轻提小测试/入口/链接。不要硬广，不要快来测、超准、立即测试。",
             ),
             kwargs,
             stage_metrics,
@@ -350,6 +354,7 @@ def _run_staged_generation(
             artifact_callback=artifact_callback,
             resume_artifacts=resumed,
             normalizer=lambda raw: {"xhs_promotion_package": _normalize_promotion(raw)},
+            max_retries=_promotion_retry_count(),
         )
     except Exception as exc:
         if generation_mode != "preview":
@@ -461,6 +466,7 @@ def _stage_output_or_call(
     artifact_callback: ArtifactCallback | None = None,
     resume_artifacts: dict[str, dict[str, Any]] | None = None,
     normalizer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    max_retries: int = 0,
 ) -> dict[str, Any]:
     resumed = (resume_artifacts or {}).get(stage)
     if resumed and resumed.get("normalized_json"):
@@ -474,24 +480,29 @@ def _stage_output_or_call(
         )
         _record_stage(stage, llm, stage_metrics, progress_callback=progress_callback)
         return dict(resumed.get("normalized_json") or {})
-    raw = _call_stage(stage, llm, user_prompt, kwargs, stage_metrics, progress_callback, agent=agent)
-    validation_errors: list[str] = []
-    try:
-        normalized = normalizer(raw) if normalizer else dict(raw)
-    except Exception as exc:
-        normalized = {}
-        validation_errors = [str(exc)]
-    _record_artifact(
-        artifact_callback,
-        stage,
-        raw_output_json=raw,
-        normalized_json=normalized,
-        validation_errors=validation_errors,
-        source="generated",
-    )
-    if validation_errors:
-        raise AgentOutputNormalizationError(f"stage={stage} normalization failed: {validation_errors[0]}")
-    return normalized
+    last_error = ""
+    for attempt in range(max(0, max_retries) + 1):
+        raw = _call_stage(stage, llm, user_prompt, kwargs, stage_metrics, progress_callback, agent=agent)
+        validation_errors: list[str] = []
+        try:
+            normalized = normalizer(raw) if normalizer else dict(raw)
+        except Exception as exc:
+            normalized = {}
+            validation_errors = [str(exc)]
+            last_error = str(exc)
+        _record_artifact(
+            artifact_callback,
+            stage,
+            raw_output_json=raw,
+            normalized_json=normalized,
+            validation_errors=validation_errors,
+            source="generated",
+        )
+        if not validation_errors:
+            return normalized
+        if attempt < max_retries and progress_callback:
+            progress_callback(f"log:retry stage={stage} agent={agent} retry_count={attempt + 1} reason={validation_errors[0]}")
+    raise AgentOutputNormalizationError(f"stage={stage} normalization failed: {last_error}")
 
 
 def _call_preview_stage(
@@ -508,7 +519,8 @@ def _call_preview_stage(
     normalizer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     last_error: Exception | None = None
-    for attempt in range(_llm_stage_max_retries() + 1):
+    retry_count = _promotion_retry_count() if stage == "promotion" else _llm_stage_max_retries()
+    for attempt in range(retry_count + 1):
         try:
             # Preview owns retry at this wrapper level so LLM_STAGE_MAX_RETRIES
             # is the total stage retry count, not provider retries multiplied
@@ -520,7 +532,7 @@ def _call_preview_stage(
             return normalized, False
         except Exception as exc:
             last_error = exc
-            if attempt < _llm_stage_max_retries():
+            if attempt < retry_count:
                 if progress_callback:
                     progress_callback(f"log:retry preview stage={stage} agent={agent} retry_count={attempt + 1} reason={exc}")
                 continue
@@ -716,7 +728,10 @@ def _run_preview_generation(
 
     promotion_prompt = (
         f"根据 preview plan 生成短推广包。plan JSON：{json.dumps(_plan_brief(plan), ensure_ascii=False)}\n"
-        "输出 JSON object：{\"xhs_promotion_package\":{note_title_candidates,note_opening,note_body,soft_product_hook,comment_bait,cover_text_candidates,hashtags,product_card_title,product_card_description}}。短版即可。"
+        "先写一篇正常小红书笔记，再在最后轻轻挂测试入口。"
+        "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style}}。"
+        "body_main 不包含链接提示，不要在正文开头和中间提测试/链接/点击/入口/体验/产品/平台/我们。"
+        "link_hint 是最后一句低调入口提示。短版即可。"
     )
     promotion, degraded = _preview_resume_or_call(
         "promotion",
@@ -1018,15 +1033,11 @@ def _preview_safe_promotion_payload(payload: dict[str, Any], hotspot: dict[str, 
     fallback = _fallback_spec(hotspot).xhs_promotion_package.model_dump()
     return {
         "xhs_promotion_package": {
-            "note_title_candidates": _list_text(package.get("note_title_candidates")) or fallback["note_title_candidates"],
-            "note_opening": str(package.get("note_opening") or fallback["note_opening"]),
-            "note_body": str(package.get("note_body") or fallback["note_body"]),
-            "soft_product_hook": str(package.get("soft_product_hook") or fallback["soft_product_hook"]),
-            "comment_bait": str(package.get("comment_bait") or fallback["comment_bait"]),
-            "cover_text_candidates": _list_text(package.get("cover_text_candidates")) or fallback["cover_text_candidates"],
+            "title": str(package.get("title") or fallback["title"]),
+            "body_main": str(package.get("body_main") or fallback["body_main"]),
+            "link_hint": str(package.get("link_hint") or fallback["link_hint"]),
             "hashtags": _split_tags(package.get("hashtags")) or fallback["hashtags"],
-            "product_card_title": str(package.get("product_card_title") or fallback["product_card_title"]),
-            "product_card_description": str(package.get("product_card_description") or fallback["product_card_description"]),
+            "style": str(package.get("style") or fallback["style"]),
         }
     }
 
@@ -1476,18 +1487,95 @@ def _normalize_promotion(value: Any) -> dict[str, Any]:
     package = _first_value(value, ["xhs_promotion_package", "promotion", "xhs_note", "marketing_package"], value)
     if not isinstance(package, dict):
         raise _normalization_error("promotion", None, "xhs_promotion_package", value)
-    return {
-        "note_title_candidates": _list_text(_first_value(package, ["note_title_candidates", "titles", "title_candidates"], [])),
-        "note_opening": str(_first_value(package, ["note_opening", "opening"], "")),
-        "note_body": str(_first_value(package, ["note_body", "body", "content"], "")),
-        "soft_product_hook": str(_first_value(package, ["soft_product_hook", "product_hook", "hook"], "")),
-        "comment_bait": str(_first_value(package, ["comment_bait"], "")),
-        "cover_text_candidates": _list_text(_first_value(package, ["cover_text_candidates", "cover_texts"], [])),
+    titles = _list_text(_first_value(package, ["note_title_candidates", "titles", "title_candidates"], []))
+    legacy_body = "\n\n".join(
+        part
+        for part in [
+            str(_first_value(package, ["note_opening", "opening"], "")).strip(),
+            str(_first_value(package, ["note_body", "body", "content"], "")).strip(),
+        ]
+        if part
+    )
+    normalized = {
+        "title": str(_first_value(package, ["title"], titles[0] if titles else "")),
+        "body_main": str(_first_value(package, ["body_main", "main_body", "body"], legacy_body)),
+        "link_hint": str(_first_value(package, ["link_hint", "soft_product_hook", "product_hook", "hook"], "")),
         "hashtags": _split_tags(_first_value(package, ["hashtags", "tags"], [])),
-        "product_card_title": str(_first_value(package, ["product_card_title"], "")),
-        "product_card_description": str(_first_value(package, ["product_card_description"], "")),
+        "style": str(_first_value(package, ["style", "note_style"], "生活观察")),
         "metadata": {"normalized": True, "raw_payload": value},
     }
+    issues = _xhs_note_copy_issues(normalized)
+    if issues:
+        raise AgentOutputNormalizationError("; ".join(issues))
+    return normalized
+
+
+def _xhs_note_copy_issues(package: dict[str, Any]) -> list[str]:
+    title = str(package.get("title") or "").strip()
+    body_main = str(package.get("body_main") or "").strip()
+    link_hint = str(package.get("link_hint") or "").strip()
+    issues: list[str] = []
+    title_banned = ["测试", "测测", "快来", "超准", "点击", "立即", "AI", "专属", "入口"]
+    for term in title_banned:
+        if term in title:
+            issues.append(f"xhs title banned term: {term}")
+    if not title:
+        issues.append("xhs title missing")
+    if not body_main:
+        issues.append("xhs body_main missing")
+    if not link_hint:
+        issues.append("xhs link_hint missing")
+    body_banned = ["测试", "链接", "点击", "入口", "体验", "产品", "平台", "我们"]
+    body_check = body_main[: max(1, int(len(body_main) * 0.8))]
+    for term in body_banned:
+        if term in body_check:
+            issues.append(f"xhs body_main first_80_percent banned term: {term}")
+    first_sentence = re.split(r"[。！？!?\\n]", body_main, maxsplit=1)[0]
+    if "测试" in first_sentence:
+        issues.append("xhs body_main first sentence mentions test")
+    if _looks_like_ad_copy(body_main):
+        issues.append("xhs body_main looks like ad or product copy")
+    if not _has_life_scene_or_emotion_observation(body_main):
+        issues.append("xhs body_main lacks concrete life scene or emotion observation")
+    light_terms = ["小测试", "入口", "链接", "放最后", "放下面", "放这儿", "自取", "随手", "无聊"]
+    if not any(term in link_hint for term in light_terms):
+        issues.append("xhs link_hint is missing a low-key entry cue")
+    hard_terms = ["点击下方链接", "立即测试", "快来体验", "快来测", "超准", "巨准"]
+    for term in hard_terms:
+        if term in f"{body_main}\n{link_hint}":
+            issues.append(f"xhs hard-sell term found: {term}")
+    return issues
+
+
+def _looks_like_ad_copy(text: str) -> bool:
+    ad_terms = ["限时", "下单", "购买", "官方", "专属报告", "生成你的", "立即", "体验一下", "推荐给", "转化", "福利"]
+    return sum(1 for term in ad_terms if term in text) >= 2
+
+
+def _has_life_scene_or_emotion_observation(text: str) -> bool:
+    scene_terms = [
+        "最近",
+        "以前",
+        "后来",
+        "发现",
+        "朋友",
+        "聊天",
+        "关系",
+        "职场",
+        "上班",
+        "消息",
+        "表面",
+        "心里",
+        "情绪",
+        "内耗",
+        "能量",
+        "道歉",
+        "冷淡",
+        "稳定",
+        "敏感",
+        "生活",
+    ]
+    return sum(1 for term in scene_terms if term in text) >= 2
 
 
 def _normalize_dimensions(value: Any) -> list[str]:
@@ -1755,11 +1843,9 @@ def _validate_quiz_quality(spec: QuizProductSpec, *, generation_mode: str = "fin
                 issues.append(f"profile detailed_description below 350: {profile.key}")
             if len(profile.advice) < 100:
                 issues.append(f"profile advice below 100: {profile.key}")
-    if not spec.xhs_promotion_package.note_title_candidates:
-        issues.append("xhs_promotion_package missing note_title_candidates")
-    if not spec.xhs_promotion_package.note_body:
-        issues.append("xhs_promotion_package missing note_body")
-    banned = ["测测", "多少题测出", "几分钟", "快来测", "巨准", "超准"]
+    promotion_issues = _xhs_note_copy_issues(spec.xhs_promotion_package.model_dump())
+    issues.extend(promotion_issues)
+    banned = ["测测", "多少题测出", "几分钟", "快来测", "巨准", "超准", "点击下方链接", "立即测试", "快来体验"]
     all_text = json.dumps(spec.model_dump(), ensure_ascii=False)
     for term in banned:
         if term in all_text:
@@ -2038,6 +2124,10 @@ def _llm_stage_max_retries() -> int:
     return max(0, int(getattr(get_settings(), "llm_stage_max_retries", 1) or 0))
 
 
+def _promotion_retry_count() -> int:
+    return min(2, max(0, int(getattr(get_settings(), "llm_stage_max_retries", 2) or 2)))
+
+
 def _strict_preview_enabled() -> bool:
     return bool(getattr(get_settings(), "strict_preview", False))
 
@@ -2212,9 +2302,8 @@ def _system_prompt() -> str:
         "pet 领域补 pet_inner_voice 或 what_your_pet_wants_to_say；cyber_fortune 补 cyber_oracle 或 today_energy；"
         "workplace 补 workplace_positioning/collaboration_style/energy_drain_source/survival_manual；"
         "city_lifestyle 补 city_match_type/life_rhythm/ideal_scene/unsuitable_city_traits。"
-        "xhs_promotion_package 必须包含 note_title_candidates,note_opening,note_body,soft_product_hook,"
-        "comment_bait,cover_text_candidates,hashtags,product_card_title,product_card_description。"
-        "推广文案要像真实分享/吐槽/观察，不要硬广，不要写“我做了个测试”“快来测测”“巨准”。"
+            "xhs_promotion_package 必须包含 title,body_main,link_hint,hashtags,style。"
+            "推广文案必须先是一篇正常小红书笔记，最后一句才轻轻挂测试入口。不要硬广，不要写“我做了个测试”“快来测测”“巨准”。"
         "允许使用充分篇幅，不要为了短而牺牲质感；但问卷仍限制 15-20 题。"
     )
 
@@ -2402,13 +2491,11 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "如果给现在的自己一句提醒，你会选？",
             ],
             "promotion": {
-                "note_title_candidates": ["有些人在关系里很懂事，其实是很早就学会了自保", "长大后才发现，安全感真的不是一句话能补上的"],
-                "note_opening": "有些默认反应不是突然出现的，是在很久以前就被练熟了。",
-                "note_body": "比如先道歉、先解释、先把情绪收起来，表面看是成熟，里面可能是怕关系又变得不可控。",
-                "soft_product_hook": "我把这些反应做成了一张轻量结果卡，适合当作一次不严肃但有点戳的自我观察。",
-                "comment_bait": "你在关系里最常自动启动哪种反应？",
-                "cover_text_candidates": ["关系里的默认反应", "安全感不是一句话补上的", "懂事背后的自保"],
+                "title": "我好像总是在关系里先退一步",
+                "body_main": "以前以为自己只是比较好说话，后来才发现，我很多时候是在下意识避免冲突。别人还没生气，我已经开始解释；事情还没变严重，我已经先让步。能意识到这一点之后，才慢慢开始分清楚，体贴和委屈自己其实不是一回事。",
+                "link_hint": "小测试我放下面了，想玩的可以点开。",
                 "hashtags": ["原生家庭", "亲密关系", "安全感", "自我观察"],
+                "style": "关系类笔记",
             },
         },
         "pet": {
@@ -2436,13 +2523,11 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "如果它给你打分，最可能扣分的地方是？",
             ],
             "promotion": {
-                "note_title_candidates": ["我怀疑我家狗每天都在心里给我打分", "狗狗看你的眼神，有时候真的不像单纯在发呆"],
-                "note_opening": "养久了真的会觉得，狗不是不会说话，它只是懒得解释人类。",
-                "note_body": "它盯着你、审查你、黏着你、假装不在乎你，每一个动作都像有自己的小剧场。",
-                "soft_product_hook": "所以我做了一套狗狗视角的小结果卡，看看它的日记里会怎么写你。",
-                "comment_bait": "你家狗最像在心里吐槽你的哪个瞬间？",
-                "cover_text_candidates": ["狗狗内心日记", "它每天都在研究你", "铲屎官观察卡"],
+                "title": "有些人表面没事，心里已经想很多遍了",
+                "body_main": "我发现自己经常是那种表面看起来很平静的人，但其实脑子里已经把一件小事拆开想了很多遍。不是故意复杂化，只是太容易注意到别人的语气和变化。后来想想，这种敏感也不全是坏事，只是有时候确实会累。",
+                "link_hint": "最后放个小入口，无聊的时候可以看看。",
                 "hashtags": ["狗狗", "宠物日常", "铲屎官", "人宠关系"],
+                "style": "日常观察",
             },
         },
         "cyber_fortune": {
@@ -2471,13 +2556,11 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "给现在的自己一条弹窗提醒，你会选？",
             ],
             "promotion": {
-                "note_title_candidates": ["给最近的精神状态抽了个电子签，怎么有点冒犯", "今天不适合硬撑，适合把自己放回充电口"],
-                "note_opening": "最近的状态很难用好或不好概括，更像系统没坏，但一直在低电量运行。",
-                "note_body": "有时候不是想摆烂，是脑内同时开了太多窗口，连关闭按钮都找不到。",
-                "soft_product_hook": "我把这种感觉做成了赛博签结果卡，抽到哪张就当作今天的精神天气预报。",
-                "comment_bait": "你今天更像晴天大风、阴天没电，还是雷阵雨本人？",
-                "cover_text_candidates": ["赛博精神签", "今日宇宙天气", "把自己放回充电口"],
+                "title": "原来我不是懒，是太容易被消耗了",
+                "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
+                "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
                 "hashtags": ["精神状态", "赛博算命", "情绪状态", "电子签"],
+                "style": "情绪类笔记",
             },
         },
         "workplace": {
@@ -2508,13 +2591,11 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "真正舒服的团队，对你来说必须有？",
             ],
             "promotion": {
-                "note_title_candidates": ["有些人上班不是累在工作，是累在被迫兼容所有人", "公司里最可怕的不是加班，是你的默认角色被固定了"],
-                "note_opening": "很多职场疲惫不是来自任务本身，而是你总被默认成某一种角色。",
-                "note_body": "有人默认救火，有人默认接情绪，有人默认把模糊需求翻译成人话，久了真的会累。",
-                "soft_product_hook": "我把这种团队生态位做成了结果卡，适合看看自己到底被哪种协作方式消耗。",
-                "comment_bait": "你在公司里最常被默认成什么角色？",
-                "cover_text_candidates": ["团队里的隐藏说明书", "上班最耗你的不是工作", "职场默认角色"],
+                "title": "有些人表面没事，心里已经想很多遍了",
+                "body_main": "我发现自己经常是那种表面看起来很平静的人，但其实脑子里已经把一件小事拆开想了很多遍。不是故意复杂化，只是太容易注意到别人的语气和变化。后来想想，这种敏感也不全是坏事，只是有时候确实会累。",
+                "link_hint": "最后放个小入口，无聊的时候可以看看。",
                 "hashtags": ["职场", "打工人", "团队协作", "职场生态位"],
+                "style": "职场类碎碎念",
             },
         },
         "city_lifestyle": {
@@ -2545,13 +2626,11 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "最后决定留下，通常因为？",
             ],
             "promotion": {
-                "note_title_candidates": ["选城市这件事，最后选的其实是生活方式", "你真正适合的城市，可能不是你嘴上说的那一个"],
-                "note_opening": "很多人说想去大城市，其实想要的是机会；说想回小城市，其实想要的是喘口气。",
-                "note_body": "城市不是只有一线二线，也不是只有工资和房租，它更像一套每天都会影响你的生活系统。",
-                "soft_product_hook": "我把城市偏好做成了一张生活方式结果卡，适合在纠结去留时看一眼。",
-                "comment_bait": "你现在的城市更像在给你充电，还是偷电？",
-                "cover_text_candidates": ["选城市其实是选生活", "你适合哪种城市节奏", "城市生活匹配卡"],
+                "title": "原来我不是懒，是太容易被消耗了",
+                "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
+                "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
                 "hashtags": ["城市生活", "生活方式", "年轻人居住", "城市选择"],
+                "style": "生活方式笔记",
             },
         },
     }
@@ -2567,8 +2646,6 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
     selected["option_templates"] = option_templates
     selected["xhs_promotion_package"] = {
         **selected.pop("promotion"),
-        "product_card_title": selected["product_title"],
-        "product_card_description": selected["product_description"],
     }
     return {**base, **selected}
 

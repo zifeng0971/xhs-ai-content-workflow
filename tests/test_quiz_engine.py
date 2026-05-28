@@ -493,9 +493,11 @@ def test_fallback_quiz_product_spec_has_polished_shape() -> None:
         assert len(profile.advice) >= 100
         assert profile.share_text
         assert profile.xhs_share_caption
-    assert spec.xhs_promotion_package.note_title_candidates
-    assert "快来测测" not in spec.xhs_promotion_package.note_body
-    assert "巨准" not in spec.xhs_promotion_package.note_body
+    assert spec.xhs_promotion_package.title
+    assert spec.xhs_promotion_package.body_main
+    assert spec.xhs_promotion_package.link_hint
+    assert "快来测测" not in spec.xhs_promotion_package.body_main
+    assert "巨准" not in spec.xhs_promotion_package.body_main
 
 
 def test_quiz_product_spec_rejects_internal_placeholder_result_copy() -> None:
@@ -633,24 +635,33 @@ def test_dashboard_page_smoke_renders_modern_sections(monkeypatch) -> None:
     assert "summary-grid" in html
     assert "Overview" in html
     assert "Quiz Products" in html
-    assert "Raw Hotspots" in html
-    assert "Manual Quiz Generation" in html
-    assert "Theme Ideas / Topic Discovery" in html
+    assert "Generate interactive quiz products from trending topics with an AI workflow." in html
+    assert "Hotspots" in html
+    assert "Generate a Quiz Product" in html
+    assert "Generate Next Quiz" in html
+    assert "name=\"title\"" not in html
+    assert "name=\"keyword\"" not in html
     assert "Generation Jobs" in html
     assert "Recent Sessions" in html
     assert "Debug Metadata" in html
-    assert "Active Jobs" in html
-    assert "Latest Generated" in html
-    assert "manualQuizForm" in html
-    assert "name=\"generation_mode\"" in html
+    assert "Access Codes" in html
+    assert "Sessions" in html
+    assert "Liquid Glass" not in html
+    assert "sidebar" in html
+    assert "hero" in html
+    assert "generation-toolbar" in html
+    assert "manualQuizPayload" in html
+    assert "generation_mode: 'preview'" in html
     assert "Cancel" in html
-    assert "QUIZ_GENERATION_MODEL" in html
-    assert "RESULT_PROFILE_TIMEOUT_SECONDS" in html
-    assert "DEEPSEEK_THINKING_ENABLED" in html
-    assert "app_version" in html
-    assert "process_id" in html
-    assert "started_at" in html
-    assert "current_port" in html
+    assert "Select a hotspot and generate an interactive quiz using the AI workflow." in html
+    assert "selecting a hotspot and generating quiz content" in html
+    assert "Refreshing Quiz Products" in html
+    assert "/dashboard?generated=" in html
+    assert "#quiz-products" in html
+    assert "source_mode: 'hotspot'" in html
+    assert "Local operator" not in html
+    assert "process_id" not in html
+    assert "started_at" not in html
 
 
 def test_dashboard_ui_defaults_are_compact_and_collapsed(monkeypatch) -> None:
@@ -713,19 +724,22 @@ def test_dashboard_ui_defaults_are_compact_and_collapsed(monkeypatch) -> None:
     assert "overflow: hidden" in html
     assert "word-break: break-word" in html
     assert "text-overflow: ellipsis" in html
-    assert "details class='collapsible-section'><summary>Raw Hotspots</summary>" in html
-    assert "details class='collapsible-section'><summary>Recent Sessions</summary>" in html
-    assert "details class='collapsible-section'><summary>Debug Metadata</summary>" in html
+    assert "details class='collapsible-section' id='raw-hotspots'><summary>Raw Hotspots</summary>" in html
+    assert "details class='collapsible-section' id='recent-sessions'><summary>Recent Sessions</summary>" in html
+    assert "details class='collapsible-section' id='debug-metadata'><summary>Debug Metadata</summary>" in html
     assert "Show full logs" in html
-    assert "Show more jobs (2)" in html
-    assert "Show more products (2)" in html
-    assert "latest 6 active" in html
-    assert "Collapse all" in html
-    assert "Generate from Hotspot" in html
-    assert "generateQuizFromRandomHotspot" in html
-    assert "XHS Promotion Copy" in html
+    assert "Show more jobs" not in html
+    assert "Show more products (5)" in html
+    assert "Generated results" in html
+    assert "Collapse all" not in html
+    assert "Generate from Hotspot" not in html
+    assert "generateQuizFromHottestHotspot" in html
+    assert "XHS note" in html
     assert "Copy XHS note" in html
-    assert "quiz-6" not in html
+    assert "Details" in html
+    assert "Debug JSON" in html
+    assert "More" in html
+    assert "quiz-6" in html
     assert "raw-5" not in html
 
 
@@ -1134,9 +1148,9 @@ def test_dashboard_quiz_product_smoke_renders_counts_and_link() -> None:
 
     assert "恋爱人格测试" in html
     assert "love-quiz" in html
-    assert "questions" in html
-    assert "profiles" in html
-    assert "dimensions" in html
+    assert "Questions" in html
+    assert "Profiles" in html
+    assert "Dimensions" in html
     assert ">24<" in html
     assert ">8<" in html
     assert "Copy fulfillment" in html
@@ -1165,9 +1179,9 @@ def test_quiz_product_cards_are_collapsed_and_old_metadata_safe() -> None:
         ]
     )
 
-    assert "<details><summary>Show Questions</summary>" in html
-    assert "<details><summary>Show Result Profiles</summary>" in html
-    assert "generation_metadata / stage_metrics / raw JSON" in html
+    assert "<details><summary>Questions</summary>" in html
+    assert "<details><summary>Profiles</summary>" in html
+    assert "<details><summary>Debug JSON</summary>" in html
     assert "unknown" in html
     assert "detailed_description" not in html
 
@@ -1383,10 +1397,11 @@ def _alias_normalization_payload() -> dict:
         "tags": "#治愈 宠物,狗狗",
     }
     payload["xhs_promotion_package"] = {
-        "titles": payload["xhs_promotion_package"]["note_title_candidates"],
-        "body": payload["xhs_promotion_package"]["note_body"],
-        "product_hook": payload["xhs_promotion_package"]["soft_product_hook"],
-        "tags": "#宠物 #狗狗 测试",
+        "title": payload["xhs_promotion_package"]["title"],
+        "body": payload["xhs_promotion_package"]["body_main"],
+        "product_hook": payload["xhs_promotion_package"]["link_hint"],
+        "tags": "#宠物 #狗狗 日常",
+        "style": "日常观察",
     }
     return payload
 
@@ -1508,10 +1523,58 @@ def test_promotion_aliases_normalize() -> None:
     normalized = quiz_product_generator.normalize_quiz_agent_outputs(_alias_normalization_payload())
     promo = normalized["xhs_promotion_package"]
 
-    assert promo["note_title_candidates"]
-    assert promo["note_body"]
-    assert promo["soft_product_hook"]
-    assert promo["hashtags"] == ["宠物", "狗狗", "测试"]
+    assert promo["title"]
+    assert promo["body_main"]
+    assert promo["link_hint"]
+    assert promo["hashtags"] == ["宠物", "狗狗", "日常"]
+
+
+def test_xhs_note_copy_uses_normal_note_structure() -> None:
+    package = {
+        "title": "原来我不是懒，是太容易被消耗了",
+        "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
+        "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+        "hashtags": ["情绪能量", "自我观察", "生活碎片", "性格观察"],
+        "style": "情绪类笔记",
+    }
+
+    copy = quiz_product_service._full_xhs_copy(package, "fallback")
+
+    assert copy.startswith("原来我不是懒，是太容易被消耗了\n\n最近才发现")
+    assert "我把那个小测试放最后了" in copy
+    assert "点击下方链接" not in copy
+    assert "立即测试" not in copy
+    assert "快来体验" not in copy
+    assert copy.strip().endswith("#情绪能量 #自我观察 #生活碎片 #性格观察")
+
+
+def test_xhs_note_copy_quality_rejects_test_in_body_opening() -> None:
+    issues = quiz_product_generator._xhs_note_copy_issues(
+        {
+            "title": "原来我不是懒，是太容易被消耗了",
+            "body_main": "这个测试可以帮你看到自己的状态。最近我发现自己很容易被一句话影响一天。",
+            "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+            "hashtags": ["情绪能量"],
+            "style": "情绪类笔记",
+        }
+    )
+
+    assert any("first_80_percent banned term: 测试" in issue for issue in issues)
+    assert any("first sentence mentions test" in issue for issue in issues)
+
+
+def test_xhs_note_copy_quality_rejects_ad_title_terms() -> None:
+    issues = quiz_product_generator._xhs_note_copy_issues(
+        {
+            "title": "快来测测你的隐藏状态",
+            "body_main": "最近才发现，我不是不想说话，只是很多时候真的需要一点时间把自己放回来。",
+            "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+            "hashtags": ["情绪能量"],
+            "style": "情绪类笔记",
+        }
+    )
+
+    assert any("xhs title banned term" in issue for issue in issues)
 
 
 def test_options_dict_normalizes_to_option_list() -> None:
@@ -1564,7 +1627,7 @@ def test_assembled_normalized_payload_passes_quiz_product_spec() -> None:
 
     assert spec.questions[0].question_text
     assert spec.result_profiles[0].key
-    assert spec.xhs_promotion_package.note_title_candidates
+    assert spec.xhs_promotion_package.title
 
 
 def test_agent_prompts_include_strict_question_schema() -> None:
@@ -1584,8 +1647,10 @@ def test_agent_prompts_include_strict_profile_schema_and_bans() -> None:
 
 
 def test_agent_prompts_include_strict_promotion_schema() -> None:
-    assert "note_title_candidates" in XHS_PROMOTION_WRITER_PROMPT
-    assert "note_body" in XHS_PROMOTION_WRITER_PROMPT
+    assert "title" in XHS_PROMOTION_WRITER_PROMPT
+    assert "body_main" in XHS_PROMOTION_WRITER_PROMPT
+    assert "link_hint" in XHS_PROMOTION_WRITER_PROMPT
+    assert "先写一篇正常小红书笔记" in XHS_PROMOTION_WRITER_PROMPT
     assert "hashtags 必须是数组" in XHS_PROMOTION_WRITER_PROMPT
 
 
@@ -2132,7 +2197,7 @@ def test_preview_stage_failure_degrades_instead_of_failing(monkeypatch) -> None:
         artifact_callback=artifacts.append,
     )
 
-    assert generation.spec.xhs_promotion_package.note_body
+    assert generation.spec.xhs_promotion_package.body_main
     assert any(artifact["stage"] == "promotion" and artifact["source"] == "degraded" for artifact in artifacts)
 
 
@@ -2576,7 +2641,7 @@ def test_demo_fixture_matches_quiz_product_schema() -> None:
     assert all(len(profile.detailed_description) >= 350 for profile in spec.result_profiles)
     assert all(set(profile.dimension_analysis) == set(spec.dimensions) for profile in spec.result_profiles)
     assert all(profile.share_text for profile in spec.result_profiles)
-    assert spec.xhs_promotion_package.note_title_candidates
+    assert spec.xhs_promotion_package.title
 
 
 def test_three_demo_fixtures_match_quiz_product_schema() -> None:
@@ -2595,8 +2660,8 @@ def test_three_demo_fixtures_match_quiz_product_schema() -> None:
         if spec.quiz_domain == "cyber_fortune":
             assert any(profile.cyber_oracle or profile.today_energy for profile in spec.result_profiles)
         promo = spec.xhs_promotion_package
-        assert promo.note_title_candidates
-        promo_text = " ".join([*promo.note_title_candidates, promo.note_opening, promo.note_body, promo.soft_product_hook])
+        assert promo.title
+        promo_text = " ".join([promo.title, promo.body_main, promo.link_hint])
         assert "快来测测" not in promo_text
         assert "巨准" not in promo_text
 

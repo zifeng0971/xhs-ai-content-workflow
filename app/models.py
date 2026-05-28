@@ -167,15 +167,48 @@ class QuizResultProfile(BaseModel):
 
 
 class XHSPromotionPackage(BaseModel):
-    note_title_candidates: list[str] = Field(default_factory=list)
-    note_opening: str = ""
-    note_body: str = ""
-    soft_product_hook: str = ""
-    comment_bait: str = ""
-    cover_text_candidates: list[str] = Field(default_factory=list)
+    title: str = ""
+    body_main: str = ""
+    link_hint: str = ""
     hashtags: list[str] = Field(default_factory=list)
-    product_card_title: str = ""
-    product_card_description: str = ""
+    style: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_promotion_fields(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        if value.get("title") or value.get("body_main") or value.get("link_hint"):
+            return value
+        titles = value.get("note_title_candidates") or []
+        title = titles[0] if isinstance(titles, list) and titles else value.get("product_card_title") or ""
+        body_parts = [
+            str(value.get("note_opening") or "").strip(),
+            str(value.get("note_body") or "").strip(),
+        ]
+        return {
+            "title": str(title),
+            "body_main": "\n\n".join(part for part in body_parts if part),
+            "link_hint": str(value.get("link_hint") or "我把那个小测试放最后了，感兴趣可以自取。"),
+            "hashtags": value.get("hashtags") or [],
+            "style": str(value.get("style") or "生活观察"),
+        }
+
+    @property
+    def note_title_candidates(self) -> list[str]:
+        return [self.title] if self.title else []
+
+    @property
+    def note_body(self) -> str:
+        return self.body_main
+
+    @property
+    def note_opening(self) -> str:
+        return ""
+
+    @property
+    def soft_product_hook(self) -> str:
+        return self.link_hint
 
 
 class QuizProductSpec(BaseModel):

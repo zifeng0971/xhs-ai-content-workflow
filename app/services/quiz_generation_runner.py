@@ -359,12 +359,12 @@ def _prepare_generation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         prepared["hotspot_id"] = str(selected.get("id") or prepared.get("hotspot_id") or "")
         prepared["title"] = str(prepared.get("title") or selected.get("raw_title") or selected.get("keyword") or "热点互动测试")
         prepared["keyword"] = str(prepared.get("keyword") or selected.get("keyword") or selected.get("raw_title") or prepared["title"])
-        prepared["quiz_domain"] = str(prepared.get("quiz_domain") or selected.get("quiz_domain") or selected.get("recommended_test_type") or selected.get("category") or "custom")
+        prepared["quiz_domain"] = str(prepared.get("quiz_domain") or _domain_from_hotspot(selected))
         prepared["local_hotspot"] = False
     elif not str(prepared.get("title") or "").strip():
         prepared["title"] = "热点互动测试"
         prepared["keyword"] = "小红书热点"
-        prepared["quiz_domain"] = str(prepared.get("quiz_domain") or "custom")
+        prepared["quiz_domain"] = str(prepared.get("quiz_domain") or _random_quiz_domain())
         prepared["local_hotspot"] = True
     return prepared
 
@@ -380,8 +380,20 @@ def _select_hotspot_for_generation(hotspot_id: str = "") -> dict[str, Any] | Non
     candidates = [row for row in rows if row.get("keyword") or row.get("raw_title")]
     if not candidates:
         return None
-    index = uuid.uuid4().int % len(candidates)
-    return candidates[index]
+    return candidates[0]
+
+
+def _domain_from_hotspot(hotspot: dict[str, Any]) -> str:
+    for key in ("quiz_domain", "recommended_test_type", "category"):
+        value = str(hotspot.get(key) or "").strip()
+        if value in QUIZ_DOMAINS:
+            return value
+    return _random_quiz_domain()
+
+
+def _random_quiz_domain() -> str:
+    domains = [domain for domain in QUIZ_DOMAINS if domain != "custom"]
+    return domains[uuid.uuid4().int % len(domains)]
 
 
 def _hotspot_from_selected(selected: dict[str, Any], *, title: str, keyword: str, quiz_domain: str, quiz_tone: str) -> dict[str, Any]:

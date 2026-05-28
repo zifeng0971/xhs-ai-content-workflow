@@ -102,9 +102,9 @@ def list_quiz_products(limit: int = 20, show_archived: bool = False) -> list[dic
         codes_future = executor.submit(select_rows, "quiz_access_codes", limit=1000, order="created_at.desc")
         sessions_future = executor.submit(select_rows, "quiz_sessions", limit=1000, order="created_at.desc")
         products = products_future.result()
-        questions = questions_future.result()
-        codes = codes_future.result()
-        sessions = sessions_future.result()
+        questions = _future_rows_or_empty(questions_future)
+        codes = _future_rows_or_empty(codes_future)
+        sessions = _future_rows_or_empty(sessions_future)
     if not show_archived:
         products = [product for product in products if str(product.get("status") or "active") != "archived"]
     for product in products:
@@ -143,10 +143,17 @@ def list_quiz_products(limit: int = 20, show_archived: bool = False) -> list[dic
     return products
 
 
+def _future_rows_or_empty(future: Any) -> list[dict[str, Any]]:
+    try:
+        return future.result()
+    except Exception:
+        return []
+
+
 def _promotion_package_from_product(product: dict[str, Any]) -> dict[str, Any]:
     direct = product.get("xhs_promotion_package_json")
     if isinstance(direct, dict) and direct:
-        return direct
+        return _normalize_note_package(direct, str(product.get("title") or product.get("product_title") or "这套测试"))
     metadata = product.get("generation_metadata") if isinstance(product.get("generation_metadata"), dict) else {}
     for artifact in metadata.get("artifacts") or []:
         if not isinstance(artifact, dict) or artifact.get("stage") != "promotion":
@@ -154,44 +161,51 @@ def _promotion_package_from_product(product: dict[str, Any]) -> dict[str, Any]:
         normalized = artifact.get("normalized_json") if isinstance(artifact.get("normalized_json"), dict) else {}
         package = normalized.get("xhs_promotion_package")
         if isinstance(package, dict) and package:
-            return package
+            return _normalize_note_package(package, str(product.get("title") or product.get("product_title") or "这套测试"))
     return _fallback_promotion_package(str(product.get("title") or product.get("product_title") or "这套测试"))
 
 
 def _fallback_promotion_package(title: str) -> dict[str, Any]:
     return {
-        "note_title_candidates": [f"这套「{title}」结果卡有点会读人", f"做完才发现，我的反应模式还挺明显"],
-        "note_opening": f"刚做完一套「{title}」，本来以为只是随便玩一下，结果有几句话还挺像把最近的状态截了图。",
-        "note_body": "题目不是那种干巴巴的量表，更像一组生活小场景。选的时候会下意识代入，做完以后会拿到一张结果卡，里面有关键词、维度分数和一段可以截图分享的解读。",
-        "soft_product_hook": "适合想轻松了解自己近期状态、也想和朋友互相对照结果的人。",
-        "comment_bait": "你们做出来会是哪张结果卡？我有点想看评论区的分布。",
-        "cover_text_candidates": [title, "你的反应模式藏在这些选择里"],
-        "hashtags": ["互动测试", "小红书测试", "结果卡"],
-        "product_card_title": title,
-        "product_card_description": "一套适合截图分享的轻互动测试。",
+        "title": "原来我不是懒，是太容易被消耗了",
+        "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
+        "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+        "hashtags": ["情绪能量", "自我观察", "生活碎片", "性格观察"],
+        "style": "情绪类笔记",
     }
 
 
 def _full_xhs_copy(package: dict[str, Any], title: str) -> str:
-    titles = package.get("note_title_candidates") or [title]
-    cover = package.get("cover_text_candidates") or []
+    package = _normalize_note_package(package, title)
     hashtags = package.get("hashtags") or []
     hashtag_text = " ".join(f"#{str(tag).lstrip('#')}" for tag in hashtags if str(tag).strip())
     parts = [
-        f"标题：{titles[0]}",
-        f"封面：{cover[0]}" if cover else "",
-        "",
-        str(package.get("note_opening") or ""),
-        "",
-        str(package.get("note_body") or ""),
-        "",
-        str(package.get("soft_product_hook") or ""),
-        "",
-        str(package.get("comment_bait") or ""),
-        "",
+        str(package.get("title") or title),
+        str(package.get("body_main") or ""),
+        str(package.get("link_hint") or ""),
         hashtag_text,
     ]
-    return "\n".join(part for part in parts if part != "").strip()
+    return "\n\n".join(part for part in parts if part).strip()
+
+
+def _normalize_note_package(package: dict[str, Any], fallback_title: str) -> dict[str, Any]:
+    if package.get("title") or package.get("body_main") or package.get("link_hint"):
+        return {
+            "title": str(package.get("title") or fallback_title),
+            "body_main": str(package.get("body_main") or ""),
+            "link_hint": str(package.get("link_hint") or "我把那个小测试放最后了，感兴趣可以自取。"),
+            "hashtags": package.get("hashtags") or [],
+            "style": str(package.get("style") or "生活观察"),
+        }
+    titles = package.get("note_title_candidates") or []
+    body_parts = [str(package.get("note_opening") or "").strip(), str(package.get("note_body") or "").strip()]
+    return {
+        "title": str(titles[0] if isinstance(titles, list) and titles else fallback_title),
+        "body_main": "\n\n".join(part for part in body_parts if part),
+        "link_hint": str(package.get("soft_product_hook") or "我把那个小测试放最后了，感兴趣可以自取。"),
+        "hashtags": package.get("hashtags") or [],
+        "style": "legacy",
+    }
 
 
 def archive_quiz_product(quiz_product_id: str) -> dict[str, Any]:
