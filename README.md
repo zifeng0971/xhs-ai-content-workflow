@@ -1,65 +1,75 @@
 # AI Content Workflow
 
-Generate interactive quiz products from trending topics with an AI workflow.
+Turn trend signals into interactive quiz products with a staged AI workflow.
 
-This is a demo project that turns Xiaohongshu-style trend signals into complete quiz products: topic selection, AI quiz generation, access-code fulfillment, quiz sessions, result pages, and share-ready note copy. The goal is to show an end-to-end AI content production workflow, not a production enterprise dashboard.
+This project demonstrates an end-to-end Xiaohongshu-style content workflow: hotspot intake, quiz product generation, quality review, access-code fulfillment, quiz sessions, result pages, and organic note copy. It is built as a local product/engineering demo, with provider boundaries for real services when needed.
 
-## Demo
+## Product Preview
 
-```text
-Hotspots -> Quiz generation -> Access code -> Session result
-```
-
-The local dashboard is designed for README screenshots and project walkthroughs:
-
-- Hotspots: trending topics collected from mock/manual/MediaCrawler sources
-- Quiz Products: AI-generated interactive quiz products
-- Generation Jobs: current generation status and model progress
-- Sessions: user quiz attempts
-- Access Codes: simple fulfillment flow for protected quizzes
-
-## Screenshots
+The current demo focuses on AI-generated personality and social quizzes. The dashboard is the operator view; the quiz result page is the user-facing output.
 
 ### Dashboard
 
 ![Dashboard demo](docs/images/dashboard-demo.png)
 
-### Quiz Product
+### Quiz Result
 
-![Quiz product demo](docs/images/quiz-demo.png)
+![Quiz result demo](docs/images/quiz-demo.png)
+
+## Demo Flow
+
+```text
+Hotspots -> Topic decision -> Quiz generation -> Quality review -> Access code -> Session result
+```
+
+The local dashboard supports the full walkthrough:
+
+- Hotspots: trending topics collected from mock/manual/MediaCrawler sources
+- Topic decision agent: selects a specific social, family, relationship, workplace, or interpersonal angle
+- Quiz Products: generated tests with questions, dimensions, profiles, and XHS notes
+- Generation Jobs: model, mode, elapsed time, progress, success, failure, or timeout state
+- Sessions: user attempts and latest result links
+- Access Codes: simple fulfillment flow for protected quizzes
+- Supabase/local store status: real database first, local JSON fallback for demos
 
 ## What It Does
 
-1. Collects or seeds trending topics.
-2. Scores and filters topics for quiz-product potential.
-3. Generates a complete quiz product with questions, dimensions, and result profiles.
-4. Creates access codes and fulfillment copy.
-5. Lets users take the quiz and see a generated result page.
-6. Produces Xiaohongshu-style note copy for organic sharing.
-7. Tracks sessions and product metadata in a local dashboard.
+1. Collect or seed trending topics.
+2. Score and filter topics for quiz-product potential.
+3. Use a pre-generation decision agent to choose a more clickable, user-facing angle.
+4. Generate a complete quiz product: title, questions, scoring dimensions, profiles, result copy, and XHS notes.
+5. Run a post-generation quality critic and repair pass when the output is awkward or too generic.
+6. Persist the product in Supabase, or fall back to local JSON storage when Supabase is unavailable.
+7. Let users take the quiz and view a mobile result page.
+8. Track products, jobs, sessions, and access codes in the dashboard.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   A["Hotspot Sources<br/>mock / manual / MediaCrawler"] --> B["Hotspot Scoring"]
-  B --> C["AI Quiz Generation"]
-  C --> D["Quiz Product<br/>questions + profiles + dimensions"]
-  D --> E["Access Code Fulfillment"]
-  E --> F["User Quiz Session"]
-  F --> G["Result Page"]
-  D --> H["XHS Note Copy"]
-  G --> I["Dashboard Metrics"]
+  B --> C["Topic Decision Agent"]
+  C --> D["AI Quiz Generation"]
+  D --> E["Quality Critic + Repair"]
+  E --> F["Quiz Product<br/>questions + profiles + dimensions"]
+  F --> G["Supabase or Local Store"]
+  G --> H["Access Code Fulfillment"]
+  H --> I["User Quiz Session"]
+  I --> J["Result Page"]
+  F --> K["XHS Note Copy"]
+  G --> L["Dashboard"]
 ```
 
 ## Key Features
 
-- **AI quiz product generation**: generates titles, questions, scoring dimensions, result profiles, and share copy.
-- **Demo dashboard**: lightweight dashboard for project demos and GitHub screenshots.
+- **Staged quiz generation**: topic decision, content generation, quality critique, repair, and persistence.
+- **Result-page experience**: mobile-oriented quiz result cards, radar chart, profile interpretation, and usage guide.
+- **Demo dashboard**: lightweight operator dashboard for project demos and GitHub screenshots.
 - **Access-code flow**: protected quiz entry with generated access codes.
 - **Interactive quiz pages**: landing, question flow, progress bar, and result pages.
-- **XHS note copy generation**: outputs normal Xiaohongshu-style note content with a low-key link hint.
-- **Provider-based design**: mock/local defaults, with optional DeepSeek, Supabase, OpenAI image provider, and MediaCrawler integration.
+- **XHS note generation**: organic Xiaohongshu note drafts with low-key product hints instead of hard-sell CTAs.
+- **Provider-based design**: local defaults, with optional DeepSeek, Supabase, OpenAI image provider, and MediaCrawler integration.
+- **Supabase fallback**: local JSON store keeps demos usable when Supabase is missing or slow.
 - **Test coverage**: pytest suite covering workflow logic, dashboard rendering, quiz engine, config validation, and providers.
 
 ## Tech Stack
@@ -83,6 +93,7 @@ app/
     quiz_generation_runner.py     async generation jobs
     quiz_product_generator.py     quiz product generation pipeline
     quiz_product_service.py       product/session/access-code helpers
+    local_quiz_store.py           local JSON fallback for demo products
     quiz_agents/                  prompt-driven generation agents
 scripts/
   dev_server.py                   local dashboard server
@@ -132,7 +143,7 @@ HOTSPOT_PROVIDER=manual
 
 Real LLM/database workflows require Supabase and DeepSeek-compatible API configuration. Do not commit `.env`.
 
-## Run The Demo Dashboard
+## Run The Dashboard
 
 ```bash
 python scripts/dev_server.py --kill-existing
@@ -144,7 +155,7 @@ Open:
 http://127.0.0.1:8001/dashboard
 ```
 
-Seed demo data:
+Optional seed commands:
 
 ```bash
 source .venv/bin/activate
@@ -155,9 +166,19 @@ python scripts/seed_demo_quiz.py --base-url http://127.0.0.1:8001
 Generate a new quiz product from the dashboard:
 
 1. Open `/dashboard`.
-2. Click **Generate Next Quiz**.
-3. Wait for the job to finish.
-4. The dashboard refreshes to the latest generated quiz product.
+2. Choose **Preview** for faster generation or **Final** for higher-quality generation.
+3. Click **Generate Next Quiz**.
+4. Wait for the generation job to finish.
+5. Open the latest quiz product or preview the latest result page.
+
+## Generation Modes
+
+```text
+Preview: faster, lower cost, useful for dashboard demos and prompt iteration
+Final: slower, stronger model path, includes stricter quality review and repair
+```
+
+The job card shows model, elapsed time, progress, and mode. If Supabase is unavailable, generated products can still be stored locally and displayed in the dashboard.
 
 ## Run Tests
 
@@ -169,7 +190,7 @@ pytest -q
 Current local verification:
 
 ```text
-153 passed, 2 warnings
+177 passed, 2 warnings
 ```
 
 The warnings are pytest collection warnings for Pydantic model classes named `TestQuestion` and `TestResult`; they do not indicate failing tests.
