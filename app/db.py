@@ -128,16 +128,30 @@ def select_rows(
     return response.json()
 
 
-def insert_rows(table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def insert_rows(
+    table: str,
+    rows: list[dict[str, Any]],
+    *,
+    retry_count: int = 0,
+    idempotent: bool = False,
+) -> list[dict[str, Any]]:
     if not rows:
         return []
+    prefer = "return=representation"
+    params: dict[str, str] | None = None
+    if idempotent:
+        if not all(row.get("id") for row in rows):
+            raise DatabaseError(f"Supabase idempotent insert {table} requires every row to include id")
+        prefer = "resolution=merge-duplicates,return=representation"
+        params = {"on_conflict": "id"}
     retry_rows = rows
     response = _send_with_retries(
         requests.post,
         context=f"insert {table}",
-        retry_count=0,
+        retry_count=retry_count,
         url=_rest_url(table),
-        headers=_headers("return=representation"),
+        headers=_headers(prefer),
+        params=params,
         json=retry_rows,
     )
     while table == "quiz_products":
@@ -148,9 +162,10 @@ def insert_rows(table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         response = _send_with_retries(
             requests.post,
             context=f"insert {table} without {missing_column}",
-            retry_count=0,
+            retry_count=retry_count,
             url=_rest_url(table),
-            headers=_headers("return=representation"),
+            headers=_headers(prefer),
+            params=params,
             json=retry_rows,
         )
     _raise_for_response(response)

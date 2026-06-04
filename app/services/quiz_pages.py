@@ -108,18 +108,38 @@ def render_quiz_take(quiz: dict[str, Any], questions: list[dict[str, Any]], sess
           if (index < questions.length - 1) {{ index++; render(); return; }}
           isSubmitting = true;
           document.getElementById('next').disabled = true;
-          document.getElementById('submit-status').textContent = '正在生成你的结果...';
+          document.getElementById('submit-status').textContent = '正在计算你的结果...';
           const payload = Object.entries(answers).map(([order, label]) => ({{question_order: Number(order), label}}));
-          const response = await fetch('/quiz/{escape(quiz["slug"])}/submit', {{
-            method: 'POST',
-            headers: {{'Content-Type': 'application/json'}},
-            body: JSON.stringify({{session_id: sessionId, answers: payload}})
-          }});
-          const body = await response.json();
-          if (body.ok) location.href = '/quiz/result/' + sessionId;
-          isSubmitting = false;
-          document.getElementById('next').disabled = false;
-          document.getElementById('submit-status').textContent = body.error || '提交失败，请再试一次。';
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 16000);
+          try {{
+            const response = await fetch('/quiz/{escape(quiz["slug"])}/submit', {{
+              method: 'POST',
+              headers: {{'Content-Type': 'application/json'}},
+              body: JSON.stringify({{session_id: sessionId, answers: payload}}),
+              signal: controller.signal
+            }});
+            let body = {{}};
+            try {{
+              body = await response.json();
+            }} catch (parseError) {{
+              body = {{ok: false, error: '服务返回异常，请再试一次。'}};
+            }}
+            if (response.ok && body.ok) {{
+              location.href = '/quiz/result/' + sessionId;
+              return;
+            }}
+            document.getElementById('submit-status').textContent = body.error || '提交失败，请再试一次。';
+          }} catch (error) {{
+            const message = error && error.name === 'AbortError'
+              ? '计算结果超时，可能是网络或数据库响应慢。请点“提交结果”重试。'
+              : '网络连接不稳定，结果还没有保存。请点“提交结果”重试。';
+            document.getElementById('submit-status').textContent = message;
+          }} finally {{
+            clearTimeout(timeoutId);
+            isSubmitting = false;
+            document.getElementById('next').disabled = false;
+          }}
         }}
         render();
         </script>
@@ -135,6 +155,8 @@ def render_quiz_result(data: dict[str, Any]) -> str:
     scores = result.get("user_dimension_scores") or result.get("dimension_scores") or {}
     vector = profile.get("dimension_vector") or {}
     dimension_analysis = profile.get("dimension_analysis") or {}
+    confidence = _confidence_label(str(result.get("match_confidence") or ""))
+    similarity = _similarity_label(result.get("similarity_score") or result.get("similarity"))
     return _page(
         profile.get("name") or "测试结果",
         f"""
@@ -148,6 +170,14 @@ def render_quiz_result(data: dict[str, Any]) -> str:
             <p class="one-liner">{escape(profile.get("one_liner") or profile.get("summary") or "")}</p>
             <div class="tags">{''.join(f"<span>{escape(str(tag))}</span>" for tag in profile.get("tags", []))}</div>
           </div>
+          <div class="panel insight-card">
+            <h2>你的核心模式</h2>
+            <p>{escape(_core_pattern_sentence(profile, scores))}</p>
+            <div class="insight-grid">
+              <div><span>第一反应</span><strong>{escape(_top_dimension_label(scores))}</strong></div>
+              <div><span>结果稳定度</span><strong>{escape(confidence)}</strong></div>
+            </div>
+          </div>
           <div class="panel radar-card">
             {_radar_svg(scores, vector)}
           </div>
@@ -156,10 +186,10 @@ def render_quiz_result(data: dict[str, Any]) -> str:
             <p>{escape(profile.get("summary") or "")}</p>
             <p>{escape(profile.get("detailed_description") or "")}</p>
             <div class="metric-row">
-              <div><span>匹配度</span><strong>{escape(str(result.get("similarity_score") or result.get("similarity") or ""))}</strong></div>
-              <div><span>置信度</span><strong>{escape(str(result.get("match_confidence") or ""))}</strong></div>
+              <div><span>匹配程度</span><strong>{escape(similarity)}</strong></div>
+              <div><span>结果稳定度</span><strong>{escape(confidence)}</strong></div>
             </div>
-            <p class="muted">第二接近画像：{escape(second_profile.get("name") or "暂无")}。维度分数越接近，说明近期偏好越相似。</p>
+            <p class="muted">第二接近画像：{escape(second_profile.get("name") or "暂无")}。如果两个画像接近，说明你最近的反应模式可能处在切换期。</p>
             <h2>维度解读</h2>
             {_render_dimension_analysis(dimension_analysis, scores)}
             {_render_domain_sections(profile)}
@@ -172,9 +202,6 @@ def render_quiz_result(data: dict[str, Any]) -> str:
             {_render_bullets(profile.get("blind_spots") or [])}
             <h3>建议</h3>
             <p>{escape(profile.get("advice") or "")}</p>
-            <h2>分享文案</h2>
-            <div class="share-box">{escape(profile.get("share_text") or "")}</div>
-            <div class="share-box caption">{escape(profile.get("xhs_share_caption") or "")}</div>
           </div>
           <p class="muted">{DISCLAIMER}</p>
         </section>
@@ -183,7 +210,7 @@ def render_quiz_result(data: dict[str, Any]) -> str:
 
 
 def _radar_svg(scores: dict[str, float], vector: dict[str, float]) -> str:
-    labels = list(scores.keys())[:6]
+    labels = _select_chart_dimensions(scores)
     if not labels:
         return "<p class='muted'>暂无雷达图数据</p>"
     center = 180
@@ -298,18 +325,101 @@ def _render_domain_sections(profile: dict[str, Any]) -> str:
 
 
 def _render_dimension_analysis(analysis: dict[str, Any], scores: dict[str, float]) -> str:
-    if not analysis:
+    dimensions = _select_chart_dimensions(scores, limit=8)
+    if not dimensions:
         return "<p class='muted'>暂无维度解读</p>"
+    use_fallback = _analysis_looks_repeated(analysis, dimensions)
     rows = []
-    for dimension, text in analysis.items():
+    for dimension in dimensions:
+        text = "" if use_fallback else analysis.get(dimension) if isinstance(analysis, dict) else ""
         score = scores.get(dimension, 0)
+        readable_text = str(text).strip() or _fallback_dimension_copy(str(dimension), float(score or 0))
         rows.append(
             "<div class='dimension-row'>"
-            f"<div><strong>{escape(str(dimension))}</strong><span>{escape(str(round(float(score), 1)))}</span></div>"
-            f"<p>{escape(str(text))}</p>"
+            f"<div><strong>{escape(str(dimension))}</strong><span>{escape(_score_band(float(score or 0)))}</span></div>"
+            f"<p>{escape(readable_text)}</p>"
             "</div>"
         )
     return "<div class='dimension-list'>" + "".join(rows) + "</div>"
+
+
+def _analysis_looks_repeated(analysis: dict[str, Any], dimensions: list[str]) -> bool:
+    if not isinstance(analysis, dict):
+        return False
+    texts = [str(analysis.get(dimension) or "").strip() for dimension in dimensions]
+    non_empty = [text for text in texts if text]
+    if len(non_empty) < 2:
+        return False
+    return len(set(non_empty)) <= max(1, len(non_empty) // 3)
+
+
+def _select_chart_dimensions(scores: dict[str, Any], limit: int = 6) -> list[str]:
+    seen: set[str] = set()
+    labels: list[str] = []
+    ordered = sorted(scores.items(), key=lambda item: float(item[1] or 0), reverse=True)
+    for label, _ in ordered:
+        clean = str(label).strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        labels.append(clean)
+        if len(labels) >= limit:
+            break
+    return labels
+
+
+def _confidence_label(value: str) -> str:
+    labels = {
+        "high": "很稳定",
+        "medium": "较稳定",
+        "exploratory": "探索型",
+    }
+    return labels.get(value, "探索型")
+
+
+def _similarity_label(value: Any) -> str:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return "可参考"
+    if score >= 0.95:
+        return "很高"
+    if score >= 0.85:
+        return "较高"
+    if score >= 0.7:
+        return "中等"
+    return "可参考"
+
+
+def _top_dimension_label(scores: dict[str, Any]) -> str:
+    dimensions = _select_chart_dimensions(scores, limit=1)
+    return dimensions[0] if dimensions else "暂不明显"
+
+
+def _core_pattern_sentence(profile: dict[str, Any], scores: dict[str, Any]) -> str:
+    top_dimension = _top_dimension_label(scores)
+    one_liner = str(profile.get("one_liner") or profile.get("summary") or "").strip()
+    if one_liner:
+        return one_liner
+    if top_dimension != "暂不明显":
+        return f"你的选择最集中在“{top_dimension}”，说明这更像你遇到压力时最容易启动的反应。"
+    return "你的选择比较分散，这个结果更适合作为近期状态参考。"
+
+
+def _fallback_dimension_copy(dimension: str, score: float) -> str:
+    if score >= 75:
+        return f"这个维度很突出，说明“{dimension}”是你当前反应模式里最容易被看见的一面。"
+    if score >= 45:
+        return f"这个维度处在中间区间，通常会被情境触发，不一定每次都出现。"
+    return f"这个维度相对不明显，说明它不是你当下最常使用的应对方式。"
+
+
+def _score_band(score: float) -> str:
+    if score >= 75:
+        return "高"
+    if score >= 45:
+        return "中"
+    return "低"
 
 
 def _page(title: str, body: str) -> str:
@@ -343,6 +453,12 @@ def _page(title: str, body: str) -> str:
     .result-card h2 {{ margin: 0 0 8px; color: #9d174d; }}
     .one-liner {{ font-size: 18px; line-height: 1.6; color: #3b263d; font-weight: 750; }}
     .panel {{ background: rgba(255,255,255,.86); border: 1px solid rgba(216, 180, 210, .65); border-radius: 18px; padding: 20px; margin: 18px 0; box-shadow: 0 18px 50px rgba(157, 23, 77, .09); backdrop-filter: blur(10px); }}
+    .insight-card h2 {{ margin-top: 0; }}
+    .insight-card p {{ font-size: 17px; color: #322337; margin-bottom: 16px; }}
+    .insight-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }}
+    .insight-grid div {{ background: #fff; border: 1px solid #ead4e2; border-radius: 14px; padding: 14px; }}
+    .insight-grid span {{ display: block; color: #766676; font-size: 12px; margin-bottom: 6px; }}
+    .insight-grid strong {{ color: #9d174d; font-size: 18px; line-height: 1.35; }}
     label {{ display: block; font-weight: 750; margin-bottom: 8px; }}
     input {{ width: 100%; padding: 15px 14px; border: 1px solid #e3c6d8; border-radius: 14px; font-size: 16px; background: white; }}
     button {{ border: 0; padding: 14px 18px; border-radius: 14px; cursor: pointer; margin-top: 12px; font-weight: 750; font-size: 15px; }}
@@ -385,6 +501,7 @@ def _page(title: str, body: str) -> str:
       h1 {{ font-size: 30px; }}
       .panel {{ padding: 16px; border-radius: 16px; }}
       .metric-row {{ grid-template-columns: 1fr; }}
+      .insight-grid {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>

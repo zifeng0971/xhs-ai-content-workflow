@@ -26,6 +26,36 @@ def _count_rows(table: str) -> int:
         return 0
 
 
+def _data_issue(source: str, exc: Exception) -> dict[str, str]:
+    return {"source": source, "message": str(exc)[:240]}
+
+
+def _safe_select_result(
+    table: str,
+    filters: dict[str, str] | None = None,
+    limit: int | None = None,
+    order: str = "created_at.asc",
+) -> dict[str, Any]:
+    try:
+        return {"rows": select_rows(table, filters=filters, limit=limit, order=order), "issue": None}
+    except Exception as exc:
+        return {"rows": [], "issue": _data_issue(table, exc)}
+
+
+def _safe_ready_packages_result(limit: int = 20) -> dict[str, Any]:
+    try:
+        return {"rows": get_ready_publish_packages(limit=limit), "issue": None}
+    except Exception as exc:
+        return {"rows": [], "issue": _data_issue("ready_publish_packages", exc)}
+
+
+def _safe_quiz_products_result(limit: int = 20, show_archived: bool = False) -> dict[str, Any]:
+    try:
+        return {"rows": list_quiz_products(limit=limit, show_archived=show_archived), "issue": None}
+    except Exception as exc:
+        return {"rows": [], "issue": _data_issue("quiz_products", exc)}
+
+
 def get_dashboard_summary(
     provider: str | None = None,
     min_score: float | None = None,
@@ -33,29 +63,41 @@ def get_dashboard_summary(
     show_archived: bool = False,
 ) -> dict[str, Any]:
     with ThreadPoolExecutor(max_workers=8) as executor:
-        raw_future = executor.submit(_select_latest_raw_hotspot_rows, provider)
-        hotspot_future = executor.submit(_safe_select_rows, "hotspots", limit=1000, order="created_at.desc")
+        raw_filters = {"provider": f"eq.{provider}"} if provider else None
+        raw_future = executor.submit(_safe_select_result, "raw_hotspots", filters=raw_filters, limit=20, order="collected_at.desc")
+        hotspot_future = executor.submit(_safe_select_result, "hotspots", limit=1000, order="created_at.desc")
         topics_future = executor.submit(
-            _safe_select_rows,
+            _safe_select_result,
             "topics",
             filters={"status": "eq.ready_to_generate"},
             limit=20,
             order="created_at.desc",
         )
-        content_future = executor.submit(_safe_select_rows, "content_packages", limit=5, order="created_at.desc")
-        quiz_future = executor.submit(_safe_quiz_products, 20, show_archived)
-        metrics_future = executor.submit(_safe_select_rows, "metrics", limit=5, order="created_at.desc")
-        strategy_future = executor.submit(_safe_select_rows, "strategy_memory", limit=5, order="created_at.desc")
-        ready_future = executor.submit(_safe_ready_packages, 20)
+        content_future = executor.submit(_safe_select_result, "content_packages", limit=5, order="created_at.desc")
+        quiz_future = executor.submit(_safe_quiz_products_result, 20, show_archived)
+        metrics_future = executor.submit(_safe_select_result, "metrics", limit=5, order="created_at.desc")
+        strategy_future = executor.submit(_safe_select_result, "strategy_memory", limit=5, order="created_at.desc")
+        ready_future = executor.submit(_safe_ready_packages_result, 20)
 
-        raw_items = raw_future.result()
-        hotspot_rows = hotspot_future.result()
-        next_topics = topics_future.result()
-        latest_content = content_future.result()
-        quiz_products = quiz_future.result()
-        latest_metrics = metrics_future.result()
-        latest_strategy_memory = strategy_future.result()
-        ready_packages = ready_future.result()
+        results = {
+            "raw_hotspots": raw_future.result(),
+            "hotspots": hotspot_future.result(),
+            "topics": topics_future.result(),
+            "content_packages": content_future.result(),
+            "quiz_products": quiz_future.result(),
+            "metrics": metrics_future.result(),
+            "strategy_memory": strategy_future.result(),
+            "ready_publish_packages": ready_future.result(),
+        }
+        data_issues = [result["issue"] for result in results.values() if result.get("issue")]
+        raw_items = results["raw_hotspots"]["rows"]
+        hotspot_rows = results["hotspots"]["rows"]
+        next_topics = results["topics"]["rows"]
+        latest_content = results["content_packages"]["rows"]
+        quiz_products = results["quiz_products"]["rows"]
+        latest_metrics = results["metrics"]["rows"]
+        latest_strategy_memory = results["strategy_memory"]["rows"]
+        ready_packages = results["ready_publish_packages"]["rows"]
 
     all_hotspots = _with_hotspot_score(hotspot_rows)
     hotspot_pool = _filter_hotspots(
@@ -98,6 +140,15 @@ def get_dashboard_summary(
         "ready_publish_packages_count": len(ready_packages),
         "next_topics_count": len(next_topics),
         "next_topics": next_topics,
+        "data_source_status": {
+            "ok": not data_issues,
+            "issues": data_issues,
+            "core_counts": {
+                "raw_hotspots": len(raw_items),
+                "hotspots": len(all_hotspots),
+                "quiz_products": len(quiz_products),
+            },
+        },
     }
 
 
@@ -170,13 +221,42 @@ def _filter_raw_hotspots(
 
 def _render_list(items: list[dict[str, Any]], fields: list[str]) -> str:
     if not items:
-        return "<p class='muted'>No data yet.</p>"
+        return "<p class='muted'>No optional rows in this table yet.</p>"
     rows = []
     for item in items:
         cells = "".join(f"<td>{escape(str(item.get(field, ''))[:140])}</td>" for field in fields)
         rows.append(f"<tr>{cells}</tr>")
     headers = "".join(f"<th>{escape(field)}</th>" for field in fields)
     return f"<table><thead><tr>{headers}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+
+
+def _render_data_source_status(status: dict[str, Any]) -> str:
+    issues = status.get("issues") if isinstance(status.get("issues"), list) else []
+    core_counts = status.get("core_counts") if isinstance(status.get("core_counts"), dict) else {}
+    has_core_data = any(int(core_counts.get(key) or 0) > 0 for key in ("raw_hotspots", "hotspots", "quiz_products"))
+    if issues:
+        issue_rows = "".join(
+            f"<li><strong>{escape(str(issue.get('source') or 'source'))}</strong>: {escape(str(issue.get('message') or 'unknown error'))}</li>"
+            for issue in issues
+            if isinstance(issue, dict)
+        )
+        return (
+            "<div class='data-status warn'>"
+            "<div><strong>Data source needs attention</strong><span>Some Supabase queries failed; loaded tables still render below.</span></div>"
+            f"<ul>{issue_rows}</ul>"
+            "</div>"
+        )
+    label = "Supabase connected" if has_core_data else "Supabase reachable, no core rows returned"
+    detail = (
+        f"raw_hotspots {escape(str(core_counts.get('raw_hotspots') or 0))} · "
+        f"hotspots {escape(str(core_counts.get('hotspots') or 0))} · "
+        f"quiz_products {escape(str(core_counts.get('quiz_products') or 0))}"
+    )
+    return (
+        "<div class='data-status ok'>"
+        f"<div><strong>{label}</strong><span>{detail}</span></div>"
+        "</div>"
+    )
 
 
 def _with_hotspot_score(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -273,6 +353,7 @@ def render_dashboard_html(
             ("Access Codes", access_code_count, "Fulfillment codes issued"),
         ]
     )
+    data_source_status = _render_data_source_status(summary.get("data_source_status") or {})
     provider_chips = _render_provider_chips(provider, min_score, category)
     latest_content = _render_list(summary["latest_content"], ["id", "title", "status", "quality_score", "compliance_score"])
     latest_hotspots = _render_list(
@@ -292,6 +373,7 @@ def render_dashboard_html(
     manual_generation = _render_manual_quiz_generation_panel(provider_chips)
     generation_jobs = _render_generation_jobs_panel(summary.get("generation_jobs") or [])
     recent_sessions = _render_recent_sessions(summary["quiz_products"])
+    access_codes = _render_access_codes(summary["quiz_products"])
     demo_mode = _render_demo_mode_badge(config)
     debug_metadata = _render_debug_metadata(
         top_hotspots=top_hotspots,
@@ -417,12 +499,22 @@ def render_dashboard_html(
     .summary-card span {{ display: block; color: var(--muted); font-size: 13px; font-weight: 720; }}
     .summary-card strong {{ display: block; font-size: 34px; margin: 8px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
     .summary-card em {{ color: #7d8da1; font-size: 13px; font-style: normal; line-height: 1.45; }}
+    .data-status {{ margin-top: 12px; border: 1px solid var(--glass-border); border-radius: var(--radius-sm); padding: 12px 14px; background: rgba(255,255,255,.72); color: #40556d; display: grid; gap: 8px; }}
+    .data-status strong {{ display: block; font-size: 13px; color: #19324f; }}
+    .data-status span {{ display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }}
+    .data-status.ok {{ border-color: rgba(46,155,99,.18); background: rgba(46,155,99,.07); }}
+    .data-status.warn {{ border-color: rgba(183,121,31,.24); background: rgba(255,247,237,.88); }}
+    .data-status ul {{ margin: 0; padding-left: 18px; color: #8a5200; font-size: 12px; line-height: 1.5; }}
     .glass-panel {{ padding: 22px; }}
     .generation-toolbar {{ display: grid; grid-template-columns: minmax(260px, 1fr) auto; gap: 18px; align-items: center; }}
     .toolbar-title {{ font-size: 20px; font-weight: 780; margin-bottom: 6px; }}
     .toolbar-meta {{ color: var(--muted); font-size: 13px; line-height: 1.45; }}
     .filters {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
     .toolbar-links {{ display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }}
+    .mode-control {{ display: inline-grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border: 1px solid rgba(10,102,255,.13); border-radius: 999px; background: rgba(255,255,255,.58); }}
+    .mode-control label {{ position: relative; display: inline-flex; align-items: center; justify-content: center; min-width: 78px; padding: 7px 12px; border-radius: 999px; color: #59708a; font-size: 13px; font-weight: 760; cursor: pointer; }}
+    .mode-control input {{ position: absolute; opacity: 0; pointer-events: none; }}
+    .mode-control label:has(input:checked) {{ background: var(--primary); color: white; box-shadow: 0 8px 20px rgba(10,102,255,.20); }}
     .quiz-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 18px; align-items: stretch; }}
     .quiz-card {{ padding: 22px; display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: visible; transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }}
     .quiz-card:hover {{ transform: translateY(-1px); border-color: rgba(10,102,255,.22); }}
@@ -482,6 +574,10 @@ def render_dashboard_html(
     .accordion-body {{ padding: 0 16px 16px; }}
     .question-list, .profile-list {{ display: grid; gap: 8px; margin-top: 10px; }}
     .compact-row {{ color: #475467; font-size: 13px; line-height: 1.45; }}
+    .xhs-variant-grid {{ display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }}
+    .xhs-variant-card {{ border: 1px solid rgba(148,163,184,.28); border-radius: 16px; padding: 14px; background: #fff; display: grid; gap: 10px; }}
+    .xhs-variant-card h3 {{ margin: 0; font-size: 14px; color: #102033; }}
+    .xhs-variant-card pre {{ max-height: 260px; overflow: auto; margin: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.55; }}
     .status-line {{ color: #456078; font-size: 12px; }}
     .result-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); gap: 8px; margin-top: 10px; }}
     .result-cell {{ background: rgba(255,255,255,.46); border: 1px solid var(--hairline); border-radius: var(--radius-sm); padding: 8px; font-size: 12px; min-width: 0; overflow: hidden; }}
@@ -514,6 +610,7 @@ def render_dashboard_html(
       .content-shell {{ padding: 16px; }}
       .summary-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
       .quiz-grid {{ grid-template-columns: 1fr; }}
+      .xhs-variant-grid {{ grid-template-columns: 1fr; }}
       .topline {{ display: grid; }}
     }}
   </style>
@@ -523,11 +620,11 @@ def render_dashboard_html(
     <aside class="sidebar">
       <div class="brand"><div class="brand-mark">AI</div><div class="brand-title">Content<br>Workflow</div></div>
       <nav class="nav-group" aria-label="Dashboard navigation">
-        <a class="nav-item active" href="/dashboard"><span class="nav-dot"></span>Dashboard</a>
-        <a class="nav-item" href="#raw-hotspots"><span class="nav-dot"></span>Hotspots</a>
-        <a class="nav-item" href="#quiz-products"><span class="nav-dot"></span>Quiz Products</a>
-        <a class="nav-item" href="#recent-sessions"><span class="nav-dot"></span>Sessions</a>
-        <a class="nav-item" href="#quiz-products"><span class="nav-dot"></span>Access Codes</a>
+        <a class="nav-item active" data-nav-section="overview" href="#overview"><span class="nav-dot"></span>Dashboard</a>
+        <a class="nav-item" data-nav-section="raw-hotspots" href="#raw-hotspots"><span class="nav-dot"></span>Hotspots</a>
+        <a class="nav-item" data-nav-section="quiz-products" href="#quiz-products"><span class="nav-dot"></span>Quiz Products</a>
+        <a class="nav-item" data-nav-section="recent-sessions" href="#recent-sessions"><span class="nav-dot"></span>Sessions</a>
+        <a class="nav-item" data-nav-section="access-codes" href="#access-codes"><span class="nav-dot"></span>Access Codes</a>
       </nav>
       <div class="sidebar-bottom">
         <div class="system-card">
@@ -554,9 +651,10 @@ def render_dashboard_html(
             <span class="pill">Hotspots → Quiz generation → Access code → Session result</span>
           </div>
         </header>
-        <section>
+        <section id="overview">
           <div class="section-title"><h2>Overview</h2></div>
           <div class="summary-grid">{summary_cards}</div>
+          {data_source_status}
         </section>
         <div class="dashboard-layout">
           <div class="main-column">
@@ -570,6 +668,7 @@ def render_dashboard_html(
         <section class="bottom-accordions">
           {latest_raw_hotspots}
           {recent_sessions}
+          {access_codes}
           {debug_metadata}
           <details class="collapsible-section" id="api-links"><summary>API Links</summary><div class="accordion-body">
             <p class="links">
@@ -587,6 +686,68 @@ def render_dashboard_html(
       </div>
     </main>
   </div>
+  <script>
+    (() => {{
+      window.copyTextById = function(id) {{
+        const el = document.getElementById(id);
+        if (!el) return;
+        const text = el.textContent || el.innerText || '';
+        window.__lastCopiedText = text;
+        document.body.dataset.lastCopiedTextLength = String(text.length);
+        document.body.dataset.lastCopiedTextPreview = text.slice(0, 80);
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(text).catch(() => {{}});
+        }}
+      }};
+      window.quizProductAction = async function(id, action) {{
+        if (action === 'delete' && !confirm('Archive this quiz product? DELETE is currently soft delete.')) return;
+        const method = action === 'delete' ? 'DELETE' : 'POST';
+        const path = action === 'delete' ? `/dashboard/api/quiz-products/${{id}}` : `/dashboard/api/quiz-products/${{id}}/${{action}}`;
+        await fetch(path, {{method}});
+        location.reload();
+      }};
+      const navItems = Array.from(document.querySelectorAll('.nav-item[data-nav-section]'));
+      const sections = Array.from(new Set(navItems.map(item => item.dataset.navSection)))
+        .map(id => document.getElementById(id))
+        .filter(Boolean);
+      function setActive(id) {{
+        navItems.forEach(item => item.classList.toggle('active', item.dataset.navSection === id));
+      }}
+      function updateActiveFromScroll() {{
+        const anchorY = window.innerHeight * 0.7;
+        let current = sections[0]?.id || '';
+        for (const section of sections) {{
+          const rect = section.getBoundingClientRect();
+          if (rect.top <= anchorY && rect.bottom >= 0) current = section.id;
+        }}
+        if (current) setActive(current);
+      }}
+      if ('IntersectionObserver' in window && sections.length) {{
+        const observer = new IntersectionObserver(entries => {{
+          const visible = entries
+            .filter(entry => entry.isIntersecting)
+            .sort((left, right) => right.intersectionRatio - left.intersectionRatio)[0];
+          if (visible?.target?.id) setActive(visible.target.id);
+        }}, {{rootMargin: '-22% 0px -62% 0px', threshold: [0.08, 0.18, 0.32]}});
+        sections.forEach(section => observer.observe(section));
+      }}
+      let navTicking = false;
+      window.addEventListener('scroll', () => {{
+        if (navTicking) return;
+        navTicking = true;
+        window.requestAnimationFrame(() => {{
+          updateActiveFromScroll();
+          navTicking = false;
+        }});
+      }}, {{passive: true}});
+      window.addEventListener('hashchange', () => {{
+        const id = location.hash.replace('#', '');
+        if (id) setActive(id);
+      }});
+      if (location.hash) setActive(location.hash.replace('#', ''));
+      else updateActiveFromScroll();
+    }})();
+  </script>
 </body>
 </html>
 """
@@ -660,6 +821,10 @@ def _render_manual_quiz_generation_panel(provider_chips: str) -> str:
         <div class="toolbar-meta" id="manualQuizStatus" style="margin-top:8px">Status: idle</div>
       </div>
       <div class="toolbar-links">
+        <div class="mode-control" aria-label="Generation mode">
+          <label><input type="radio" name="manualGenerationMode" value="preview" checked>Preview</label>
+          <label><input type="radio" name="manualGenerationMode" value="final">Final</label>
+        </div>
         <button class="primary" type="button" id="manualGenerateButton" onclick="generateQuizFromHottestHotspot()">Generate Next Quiz</button>
       </div>
       <div style="grid-column:1 / -1">
@@ -685,12 +850,14 @@ def _render_manual_quiz_generation_panel(provider_chips: str) -> str:
       const manualGenerateButton = document.getElementById('manualGenerateButton');
 
       function manualQuizPayload() {{
+        const modeInput = document.querySelector('input[name="manualGenerationMode"]:checked');
+        const generationMode = modeInput ? modeInput.value : 'preview';
         return {{
           title: '',
           keyword: '',
           quiz_domain: '',
           quiz_tone: '',
-          generation_mode: 'preview',
+          generation_mode: generationMode,
           source_mode: 'hotspot',
           use_llm: true,
           force_regenerate: true,
@@ -947,13 +1114,41 @@ def _render_recent_sessions(products: list[dict[str, Any]]) -> str:
     return "<details class='collapsible-section' id='recent-sessions'><summary>Recent Sessions</summary><div class='accordion-body'><table><thead><tr><th>quiz</th><th>sessions</th><th>latest</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div></details>"
 
 
+def _render_access_codes(products: list[dict[str, Any]]) -> str:
+    rows = []
+    for product in products:
+        code_count = int(product.get("access_code_count") or 0)
+        latest_code = str(product.get("latest_access_code") or "")
+        if not code_count and not latest_code:
+            continue
+        product_id = str(product.get("id") or product.get("slug") or "")
+        copy_id = f"access-code-row-{product_id}"
+        rows.append(
+            "<tr>"
+            f"<td>{escape(str(product.get('title') or 'Untitled'))}</td>"
+            f"<td>{escape(str(code_count))}</td>"
+            f"<td><code id='{escape(copy_id)}'>{escape(latest_code or '-')}</code></td>"
+            f"<td><button class='secondary' type='button' onclick=\"copyTextById('{escape(copy_id)}')\" {'disabled' if not latest_code else ''}>Copy</button></td>"
+            "</tr>"
+        )
+    rows = rows[:8]
+    if not rows:
+        return "<details class='collapsible-section' id='access-codes'><summary>Access Codes</summary><div class='accordion-body'><p class='muted'>No access codes yet.</p></div></details>"
+    return (
+        "<details class='collapsible-section' id='access-codes'><summary>Access Codes</summary><div class='accordion-body'>"
+        "<table><thead><tr><th>quiz</th><th>codes</th><th>latest code</th><th>copy</th></tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table></div></details>"
+    )
+
+
 def _render_quiz_products(products: list[dict[str, Any]], show_archived: bool = False) -> str:
     if not products:
         return "<section class='dashboard-section panel'><div class='section-title'><h2>Quiz Products</h2></div><p class='muted'>No quiz products yet.</p></section>"
     active_products = [item for item in products if str(item.get("status") or "active") == "active"]
     display_products = products if show_archived else active_products
-    visible_products = display_products[:3]
-    hidden_products = display_products[3:]
+    visible_products = display_products[:4]
+    hidden_products = display_products[4:]
     hidden_count = len(hidden_products)
     cards = []
     hidden_cards = []
@@ -973,9 +1168,13 @@ def _render_quiz_products(products: list[dict[str, Any]], show_archived: bool = 
         profiles = product.get("result_profile_summaries") or []
         promotion = product.get("xhs_promotion_package") if isinstance(product.get("xhs_promotion_package"), dict) else {}
         full_xhs_copy = str(product.get("xhs_promotion_full_copy") or _xhs_full_copy_from_package(promotion, str(product.get("title") or "")))
+        xhs_variants = product.get("xhs_promotion_copy_variants") if isinstance(product.get("xhs_promotion_copy_variants"), list) else []
+        if not xhs_variants:
+            xhs_variants = _dashboard_xhs_variants(promotion, str(product.get("title") or ""), full_xhs_copy)
         note_title = str(promotion.get("title") or _copy_lines(promotion.get("note_title_candidates")))
         note_style = str(promotion.get("style") or "")
         hashtags = " ".join(f"#{str(tag).lstrip('#')}" for tag in (promotion.get("hashtags") or []) if str(tag).strip())
+        xhs_variant_cards = _render_xhs_variant_cards(product_id, xhs_variants)
         all_questions = "".join(
             f"<div class='compact-row'>{escape(str(item.get('question_order') or ''))}. {escape(str(item.get('question_text') or '')[:160])}</div>"
             for item in questions
@@ -1011,7 +1210,7 @@ def _render_quiz_products(products: list[dict[str, Any]], show_archived: bool = 
             f"<form method='post' action='/dashboard/quiz-products/{escape(str(product.get('id')))}/access-code'><button type='submit'>Generate access code</button></form>"
             f"<button type='button' onclick=\"copyTextById('access-{escape(product_id)}')\">Copy Access Code</button>"
             f"<button type='button' onclick=\"copyTextById('fulfillment-{escape(product_id)}')\">Copy fulfillment message</button>"
-            f"<button type='button' onclick=\"copyTextById('xhs-copy-{escape(product_id)}')\">Copy XHS note</button>"
+            f"<button type='button' onclick=\"copyTextById('xhs-copy-{escape(product_id)}-1')\">Copy XHS note</button>"
             "<button type='button' disabled title='TODO: Final-mode copy refinement endpoint reserved'>Enhance Result Copy</button>"
             f"<button type='button' onclick=\"quizProductAction('{escape(product_id)}','archive')\">Archive</button>"
             f"<button type='button' onclick=\"quizProductAction('{escape(product_id)}','restore')\">Restore</button>"
@@ -1030,21 +1229,20 @@ def _render_quiz_products(products: list[dict[str, Any]], show_archived: bool = 
             "</div>"
             f"<h3>Fulfillment message</h3><pre id='fulfillment-{escape(product_id)}'>{escape(delivery or 'Generate an access code to create fulfillment message.')}</pre>"
             "</details>"
-            "<details><summary>XHS note</summary>"
+            "<details><summary>XHS notes</summary>"
             "<div class='result-grid'>"
             f"<div class='result-cell'><span>title</span><strong>{escape(note_title)}</strong></div>"
             f"<div class='result-cell'><span>style</span><strong>{escape(note_style)}</strong></div>"
             f"<div class='result-cell'><span>hashtags</span><strong>{escape(hashtags)}</strong></div>"
             "</div>"
-            f"<pre id='xhs-copy-{escape(product_id)}'>{escape(full_xhs_copy)}</pre>"
-            f"<button class='secondary' type='button' onclick=\"copyTextById('xhs-copy-{escape(product_id)}')\">Copy full note</button>"
+            f"{xhs_variant_cards}"
             "</details>"
             f"<details><summary>Questions</summary><div class='question-list'>{all_questions}</div></details>"
             f"<details><summary>Profiles</summary><div class='profile-list'>{profile_preview}</div></details>"
             f"<details><summary>Debug JSON</summary><pre>{escape(_json_preview(metadata))}</pre></details>"
             "</article>"
         )
-        if index < 3:
+        if index < 4:
             cards.append(card_html)
         else:
             hidden_cards.append(card_html)
@@ -1073,10 +1271,79 @@ def _render_quiz_products(products: list[dict[str, Any]], show_archived: bool = 
         + more
         + "</section>"
         "<script>"
-        "function copyTextById(id){const el=document.getElementById(id); if(!el) return; navigator.clipboard?.writeText(el.innerText || el.textContent || '');}"
+        "function copyTextById(id){const el=document.getElementById(id); if(!el) return; const text=el.textContent || el.innerText || ''; window.__lastCopiedText=text; document.body.dataset.lastCopiedTextLength=String(text.length); document.body.dataset.lastCopiedTextPreview=text.slice(0,80); navigator.clipboard?.writeText(text).catch(()=>{});}"
         "async function quizProductAction(id,action){if(action==='delete'&&!confirm('Archive this quiz product? DELETE is currently soft delete.')) return; const method=action==='delete'?'DELETE':'POST'; const path=action==='delete'?`/dashboard/api/quiz-products/${id}`:`/dashboard/api/quiz-products/${id}/${action}`; await fetch(path,{method}); location.reload();}"
         "</script>"
     )
+
+
+def _render_xhs_variant_cards(product_id: str, variants: list[dict[str, Any]]) -> str:
+    cards = []
+    for index, variant in enumerate(variants[:3], start=1):
+        copy_id = f"xhs-copy-{product_id}-{index}"
+        label = str(variant.get("label") or f"文案 {index}")
+        title = str(variant.get("title") or "")
+        style = str(variant.get("style") or "")
+        full_copy = str(variant.get("full_copy") or "")
+        cards.append(
+            "<article class='xhs-variant-card'>"
+            f"<span class='badge'>{escape(label)}</span>"
+            f"<h3>{escape(title)}</h3>"
+            f"<div class='muted'>{escape(style)}</div>"
+            f"<pre id='{escape(copy_id)}'>{escape(full_copy)}</pre>"
+            f"<button class='secondary' type='button' onclick=\"copyTextById('{escape(copy_id)}')\">Copy {escape(label)}</button>"
+            "</article>"
+        )
+    return "<div class='xhs-variant-grid'>" + "".join(cards) + "</div>"
+
+
+def _dashboard_xhs_variants(package: dict[str, Any], title: str, full_copy: str) -> list[dict[str, str]]:
+    variants = package.get("variants") if isinstance(package.get("variants"), list) else []
+    rows: list[dict[str, str]] = []
+    for index, item in enumerate(variants[:3], start=1):
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "label": str(item.get("label") or f"文案 {index}"),
+                "title": str(item.get("title") or title),
+                "style": str(item.get("style") or package.get("style") or ""),
+                "full_copy": _xhs_full_copy_from_package(item, title),
+            }
+        )
+    fallback_title = str(package.get("title") or title or "最近才发现这件小事很耗人")
+    fallback_style = str(package.get("style") or "生活观察")
+    fallback_rows = [
+        {
+            "label": "共鸣版",
+            "title": fallback_title,
+            "style": fallback_style,
+            "full_copy": full_copy,
+        },
+        {
+            "label": "讨论版",
+            "title": "有些反应不是矫情，是你真的被消耗到了",
+            "style": fallback_style,
+            "full_copy": (
+                "有些反应不是矫情，是你真的被消耗到了\n\n"
+                "和朋友聊天时突然发现，同一件事有人能很快翻篇，有人却会在心里复盘很久。后来才明白，大家真正纠结的不是事情本身，而是那一瞬间暴露出来的需求没有被接住。\n\n"
+                "我把那个小入口放最后，感兴趣可以自取。"
+            ),
+        },
+        {
+            "label": "生活版",
+            "title": "原来我在关系里的第一反应这么固定",
+            "style": fallback_style,
+            "full_copy": (
+                "原来我在关系里的第一反应这么固定\n\n"
+                "最近开始留意自己遇到压力时的反应：有时候先解释，有时候先沉默，有时候明明心里不舒服也会先把场面维持住。看见这个规律之后，反而没那么急着责怪自己了。\n\n"
+                "最后留了个小入口，无聊的时候可以看看。"
+            ),
+        },
+    ]
+    existing = {row["full_copy"] for row in rows}
+    rows.extend(row for row in fallback_rows if row["full_copy"] not in existing)
+    return rows[:3]
 
 
 def _copy_icon_svg() -> str:
@@ -1134,7 +1401,7 @@ def _normalize_xhs_note_package(package: dict[str, Any], fallback_title: str) ->
         return {
             "title": str(package.get("title") or fallback_title),
             "body_main": str(package.get("body_main") or ""),
-            "link_hint": str(package.get("link_hint") or "我把那个小测试放最后了，感兴趣可以自取。"),
+            "link_hint": str(package.get("link_hint") or "相关小入口放最后了，想顺手看看也可以。"),
             "hashtags": package.get("hashtags") or [],
             "style": str(package.get("style") or "生活观察"),
         }
@@ -1143,7 +1410,7 @@ def _normalize_xhs_note_package(package: dict[str, Any], fallback_title: str) ->
     return {
         "title": str(titles[0] if isinstance(titles, list) and titles else fallback_title),
         "body_main": "\n\n".join(part for part in body_parts if part),
-        "link_hint": str(package.get("soft_product_hook") or "我把那个小测试放最后了，感兴趣可以自取。"),
+        "link_hint": str(package.get("soft_product_hook") or "相关小入口放最后了，想顺手看看也可以。"),
         "hashtags": package.get("hashtags") or [],
         "style": "legacy",
     }

@@ -112,6 +112,38 @@ def test_supabase_select_retries_transient_timeout(monkeypatch) -> None:
     assert calls[1]["params"]["id"] == "eq.session-1"
 
 
+def test_supabase_idempotent_insert_retries_transient_connection_reset(monkeypatch) -> None:
+    calls = []
+
+    def fake_post(url, headers=None, json=None, timeout=None, params=None):
+        calls.append({"headers": headers, "json": json, "params": params, "timeout": timeout})
+        if len(calls) == 1:
+            raise requests.ConnectionError("connection reset by peer")
+        return FakeHTTPResponse(200, [{"id": "quiz-1", "slug": "demo"}])
+
+    monkeypatch.setattr(app_db.requests, "post", fake_post)
+    monkeypatch.setattr(app_db, "_headers", lambda prefer=None: {"Prefer": prefer} if prefer else {})
+    monkeypatch.setattr(app_db, "_rest_url", lambda table: f"https://supabase.test/{table}")
+    monkeypatch.setattr(app_db, "_request_timeout_seconds", lambda: 20.0)
+
+    rows = app_db.insert_rows(
+        "quiz_products",
+        [{"id": "quiz-1", "slug": "demo", "title": "Demo"}],
+        retry_count=1,
+        idempotent=True,
+    )
+
+    assert rows == [{"id": "quiz-1", "slug": "demo"}]
+    assert len(calls) == 2
+    assert calls[0]["params"] == {"on_conflict": "id"}
+    assert calls[0]["headers"]["Prefer"] == "resolution=merge-duplicates,return=representation"
+
+
+def test_supabase_idempotent_insert_requires_ids() -> None:
+    with pytest.raises(app_db.DatabaseError, match="requires every row to include id"):
+        app_db.insert_rows("quiz_products", [{"slug": "demo"}], idempotent=True)
+
+
 def test_supabase_timeout_error_is_clear(monkeypatch) -> None:
     def fake_get(url, headers=None, params=None, timeout=None):
         raise requests.Timeout("HTTPSConnectionPool read timed out")
@@ -542,7 +574,10 @@ def test_result_page_smoke_renders_polished_sections() -> None:
 
     assert "结果解读" in html
     assert "维度解读" in html
-    assert "分享文案" in html
+    assert "你的核心模式" in html
+    assert "结果稳定度" in html
+    assert "分享文案" not in html
+    assert "medium" not in html
     assert "你的得分" in html
     assert "匹配画像" in html
     assert "RESULT CARD" in html
@@ -573,7 +608,38 @@ def test_result_page_sanitizes_internal_placeholder_copy() -> None:
     )
 
     _assert_no_internal_placeholder_terms(html)
-    assert "这张结果卡有点像把我最近的状态截图了" in html
+    assert "你的核心模式" in html
+    assert "结果稳定度" in html
+    assert "分享文案" not in html
+
+
+def test_result_page_replaces_repeated_dimension_analysis_with_specific_copy() -> None:
+    spec = _fallback_spec({"keyword": "原生家庭"})
+    profile = spec.result_profiles[0].model_dump()
+    repeated = "你的回避模式倾向很高，攻击模式很低，过度负责模式中等，自我觉察能力中等。"
+    profile["dimension_analysis"] = {dimension: repeated for dimension in spec.dimensions}
+    scores = {dimension: index * 20 for index, dimension in enumerate(spec.dimensions)}
+
+    html = render_quiz_result(
+        {
+            "quiz": {"title": spec.title},
+            "session": {"id": "session-1"},
+            "result": {
+                "user_dimension_scores": scores,
+                "matched_profile": profile,
+                "similarity_score": 0.88,
+                "second_best_profile": spec.result_profiles[1].model_dump(),
+                "match_confidence": "exploratory",
+            },
+        }
+    )
+
+    assert html.count(repeated) == 0
+    assert "这个维度很突出" in html
+    assert "这个维度处在中间区间" in html
+    assert "这个维度相对不明显" in html
+    assert "exploratory" not in html
+    assert "分享文案" not in html
 
 
 def test_quiz_take_page_contains_auto_advance_logic() -> None:
@@ -586,7 +652,10 @@ def test_quiz_take_page_contains_auto_advance_logic() -> None:
     html = quiz_pages.render_quiz_take({"title": spec.title, "subtitle": spec.subtitle, "slug": "demo"}, questions, "session-1")
 
     assert "setTimeout(() => nextQuestion(true)" in html
-    assert "正在生成你的结果" in html
+    assert "正在计算你的结果" in html
+    assert "计算结果超时" in html
+    assert "网络连接不稳定" in html
+    assert "finally" in html
     assert "prevQuestion()" in html
 
 
@@ -651,7 +720,10 @@ def test_dashboard_page_smoke_renders_modern_sections(monkeypatch) -> None:
     assert "hero" in html
     assert "generation-toolbar" in html
     assert "manualQuizPayload" in html
-    assert "generation_mode: 'preview'" in html
+    assert "name=\"manualGenerationMode\"" in html
+    assert "value=\"preview\" checked" in html
+    assert "value=\"final\"" in html
+    assert "generation_mode: generationMode" in html
     assert "Cancel" in html
     assert "Select a hotspot and generate an interactive quiz using the AI workflow." in html
     assert "selecting a hotspot and generating quiz content" in html
@@ -729,18 +801,55 @@ def test_dashboard_ui_defaults_are_compact_and_collapsed(monkeypatch) -> None:
     assert "details class='collapsible-section' id='debug-metadata'><summary>Debug Metadata</summary>" in html
     assert "Show full logs" in html
     assert "Show more jobs" not in html
-    assert "Show more products (5)" in html
+    assert "Show more products (4)" in html
     assert "Generated results" in html
     assert "Collapse all" not in html
     assert "Generate from Hotspot" not in html
     assert "generateQuizFromHottestHotspot" in html
-    assert "XHS note" in html
+    assert "XHS notes" in html
+    assert "xhs-variant-card" in html
+    assert "Copy 共鸣版" in html
+    assert "Copy 讨论版" in html
+    assert "Copy 生活版" in html
     assert "Copy XHS note" in html
     assert "Details" in html
     assert "Debug JSON" in html
     assert "More" in html
     assert "quiz-6" in html
     assert "raw-5" not in html
+
+
+def test_dashboard_shows_data_source_status_instead_of_silent_empty(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.services.dashboard_service.get_dashboard_summary",
+        lambda *args, **kwargs: {
+            "counts": {"raw_hotspots": 0, "hotspots": 0, "content_packages": 0, "metrics": 0, "strategy_memory": 0},
+            "latest_raw_hotspots": [],
+            "latest_hotspots": [],
+            "top_hotspots": [],
+            "latest_content": [],
+            "latest_metrics": [],
+            "latest_strategy_memory": [],
+            "ready_publish_packages": [],
+            "quiz_products": [],
+            "generation_jobs": [],
+            "active_jobs_count": 0,
+            "next_topics_count": 0,
+            "next_topics": [],
+            "data_source_status": {
+                "ok": False,
+                "issues": [{"source": "quiz_products", "message": "Supabase select quiz_products timed out"}],
+                "core_counts": {"raw_hotspots": 0, "hotspots": 0, "quiz_products": 0},
+            },
+        },
+    )
+
+    html = render_dashboard_html()
+
+    assert "Data source needs attention" in html
+    assert "Supabase select quiz_products timed out" in html
+    assert "No optional rows in this table yet." in html
+    assert "No data yet." not in html
 
 
 def test_dashboard_generation_start_endpoint_smoke(monkeypatch) -> None:
@@ -1031,7 +1140,7 @@ def test_dashboard_generation_runner_local_hotspot_skips_supabase(monkeypatch) -
     monkeypatch.setattr(quiz_generation_runner, "select_rows", fake_select)
     monkeypatch.setattr(quiz_generation_runner, "generate_quiz_product_from_hotspot", fake_generate)
     monkeypatch.setattr(quiz_generation_runner, "create_access_code", lambda quiz_id: {"access_code": "DOGDIARY"})
-    monkeypatch.setattr(quiz_generation_runner, "build_delivery_message", lambda quiz_id, code: f"发货 {quiz_id} {code}")
+    monkeypatch.setattr(quiz_generation_runner, "build_delivery_message", lambda quiz_id, code, **kwargs: f"发货 {quiz_id} {code}")
 
     result = quiz_generation_runner.run_quiz_generation_from_dashboard(
         title="狗狗日记",
@@ -1077,7 +1186,7 @@ def test_dashboard_generation_runner_can_pick_hotspot_without_manual_keyword(mon
     monkeypatch.setattr(quiz_generation_runner, "select_rows", fake_select)
     monkeypatch.setattr(quiz_generation_runner, "generate_quiz_product_from_hotspot", fake_generate)
     monkeypatch.setattr(quiz_generation_runner, "create_access_code", lambda quiz_id: {"access_code": "DOGDIARY"})
-    monkeypatch.setattr(quiz_generation_runner, "build_delivery_message", lambda quiz_id, code: f"发货 {quiz_id} {code}")
+    monkeypatch.setattr(quiz_generation_runner, "build_delivery_message", lambda quiz_id, code, **kwargs: f"发货 {quiz_id} {code}")
 
     payload = quiz_generation_runner._prepare_generation_payload({"source_mode": "hotspot", "generation_mode": "preview"})
     result = quiz_generation_runner.run_quiz_generation_from_dashboard(
@@ -1102,6 +1211,112 @@ def test_dashboard_generation_runner_can_pick_hotspot_without_manual_keyword(mon
     assert result["fulfillment_message"] == "发货 quiz-1 DOGDIARY"
     assert result["used_llm"] is True
     assert result["model"] == "deepseek-v4-flash"
+
+
+def test_dashboard_generation_payload_uses_consumer_psychology_seed_when_hotspots_are_weak(monkeypatch) -> None:
+    weak = {
+        "id": "hotspot-weak",
+        "keyword": "低热度日常",
+        "raw_title": "一个没有讨论度的话题",
+        "raw_text": "互动很低",
+        "quiz_domain": "relationship",
+        "final_hotspot_score": 42,
+    }
+
+    monkeypatch.setattr(quiz_generation_runner, "select_rows", lambda *args, **kwargs: [weak])
+
+    payload = quiz_generation_runner._prepare_generation_payload({"source_mode": "hotspot", "generation_mode": "preview"})
+
+    assert payload["selected_hotspot"]["source"] == "llm_topic_seed"
+    assert payload["selected_hotspot"]["final_hotspot_score"] >= 75
+    assert payload["hotspot_id"] == payload["selected_hotspot"]["id"]
+    assert payload["local_hotspot"] is True
+    assert "消费者心理" in payload["selected_hotspot"]["raw_text"]
+    assert payload["selected_hotspot"]["raw_title"] != weak["raw_title"]
+
+
+def test_topic_decision_agent_rejects_low_taste_buzzword_mashup(monkeypatch) -> None:
+    bad = {
+        "id": "hotspot-bad",
+        "keyword": "MBTI职场本命人格与赛博运势预言",
+        "raw_title": "MBTI职场本命人格与赛博运势预言",
+        "raw_text": "MBTI 本命 职场 赛博 运势 预言",
+        "quiz_domain": "workplace",
+        "final_hotspot_score": 98,
+    }
+
+    monkeypatch.setattr(quiz_generation_runner, "select_rows", lambda *args, **kwargs: [bad])
+
+    payload = quiz_generation_runner._prepare_generation_payload({"source_mode": "hotspot", "generation_mode": "preview"})
+
+    assert payload["selected_hotspot"]["source"] == "llm_topic_seed"
+    assert "MBTI职场本命人格与赛博运势预言" != payload["selected_hotspot"]["raw_title"]
+    assert payload["topic_decision"]["reason"] in {"rejected_low_taste_or_low_interest", "hotspot_pool_low_taste"}
+    assert any("low taste" in issue or "buzzword" in issue for issue in payload["topic_decision"].get("rejected_issues", []))
+
+
+def test_prepare_generation_payload_uses_local_seed_when_hotspot_pool_unavailable(monkeypatch) -> None:
+    def unavailable(*args, **kwargs):
+        raise app_db.DatabaseError("Supabase select hotspots timed out")
+
+    monkeypatch.setattr(quiz_generation_runner, "select_rows", unavailable)
+
+    payload = quiz_generation_runner._prepare_generation_payload(
+        {
+            "source_mode": "hotspot",
+            "title": "",
+            "keyword": "",
+            "quiz_domain": "",
+            "quiz_tone": "",
+        }
+    )
+
+    assert payload["selected_hotspot"]["source"] == "llm_topic_seed"
+    assert payload["local_hotspot"] is True
+    assert payload["title"]
+    assert payload["topic_decision"]["reason"] == "hotspot_pool_unavailable_local_seed"
+
+
+def test_dashboard_generation_runner_passes_llm_seed_as_local_hotspot(monkeypatch) -> None:
+    seed = {
+        "id": "synthetic-topic-1",
+        "keyword": "关系里的已读不回",
+        "raw_title": "为什么有人把已读不回看得很重",
+        "raw_text": "消费者心理：争议切口",
+        "quiz_domain": "relationship",
+        "source": "llm_topic_seed",
+    }
+    calls = []
+
+    def fake_generate(hotspot, **kwargs):
+        calls.append({"hotspot": hotspot, **kwargs})
+        metadata = {"used_llm": True, "generation_mode": "preview", "model": "deepseek-v4-flash"}
+        return {
+            "quiz_product": {"id": "quiz-1", "title": seed["raw_title"], "slug": "topic-seed", "generation_metadata": metadata},
+            "questions": [{"id": f"q-{index}"} for index in range(15)],
+            "generation_metadata": metadata,
+        }
+
+    monkeypatch.setattr(quiz_generation_runner, "generate_quiz_product_from_hotspot", fake_generate)
+    monkeypatch.setattr(quiz_generation_runner, "create_access_code", lambda quiz_id: {"access_code": "SEED"})
+    monkeypatch.setattr(quiz_generation_runner, "build_delivery_message", lambda quiz_id, code, **kwargs: f"发货 {quiz_id} {code}")
+
+    result = quiz_generation_runner.run_quiz_generation_from_dashboard(
+        title=seed["raw_title"],
+        keyword=seed["keyword"],
+        quiz_domain=seed["quiz_domain"],
+        use_llm=True,
+        force_regenerate=True,
+        source_mode="hotspot",
+        hotspot_id=seed["id"],
+        selected_hotspot=seed,
+        base_url="http://demo.local",
+    )
+
+    assert isinstance(calls[0]["hotspot"], dict)
+    assert calls[0]["hotspot"]["source"] == "llm_topic_seed"
+    assert result["source_hotspot_id"] == "synthetic-topic-1"
+    assert result["hotspot_source"] == "llm_topic_seed"
 
 
 def test_dashboard_generation_runner_llm_failure_does_not_fallback(monkeypatch) -> None:
@@ -1205,6 +1420,19 @@ def test_archived_products_hidden_by_default_and_visible_when_requested(monkeypa
 
     assert [item["id"] for item in visible] == ["q1"]
     assert {item["id"] for item in all_products} == {"q1", "q2"}
+
+
+def test_delivery_message_can_use_request_base_url(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_service,
+        "select_rows",
+        lambda table, **kwargs: [{"id": "quiz-1", "slug": "demo-quiz"}],
+    )
+
+    message = quiz_product_service.build_delivery_message("quiz-1", "CODE1234", base_url="http://127.0.0.1:8002")
+
+    assert "http://127.0.0.1:8002/quiz/demo-quiz" in message
+    assert "http://127.0.0.1:8000" not in message
 
 
 def test_quiz_generation_model_config_defaults_to_preview_flash() -> None:
@@ -1527,6 +1755,9 @@ def test_promotion_aliases_normalize() -> None:
     assert promo["body_main"]
     assert promo["link_hint"]
     assert promo["hashtags"] == ["宠物", "狗狗", "日常"]
+    assert len(promo["variants"]) == 3
+    assert len({variant["body_main"] for variant in promo["variants"]}) == 3
+    assert all("你也来测测" not in variant["body_main"] for variant in promo["variants"])
 
 
 def test_xhs_note_copy_uses_normal_note_structure() -> None:
@@ -1541,7 +1772,7 @@ def test_xhs_note_copy_uses_normal_note_structure() -> None:
     copy = quiz_product_service._full_xhs_copy(package, "fallback")
 
     assert copy.startswith("原来我不是懒，是太容易被消耗了\n\n最近才发现")
-    assert "我把那个小测试放最后了" in copy
+    assert "我把那个小入口放最后了" in copy
     assert "点击下方链接" not in copy
     assert "立即测试" not in copy
     assert "快来体验" not in copy
@@ -1575,6 +1806,41 @@ def test_xhs_note_copy_quality_rejects_ad_title_terms() -> None:
     )
 
     assert any("xhs title banned term" in issue for issue in issues)
+
+
+def test_xhs_note_copy_quality_requires_three_distinct_note_variants() -> None:
+    variant = {
+        "label": "共鸣版",
+        "title": "原来我不是懒，是太容易被消耗了",
+        "body_main": "最近才发现，和朋友聊天时我总会先照顾场面，心里不舒服也会先忍一下。后来发现这不是懂事，而是很习惯先把关系稳住。",
+        "link_hint": "相关小入口放最后了，想顺手看看也可以。",
+        "hashtags": ["情绪能量", "自我观察"],
+        "style": "生活观察",
+    }
+
+    issues = quiz_product_generator._xhs_note_copy_issues(
+        {
+            "title": "原来我不是懒，是太容易被消耗了",
+            "body_main": "最近才发现，和朋友聊天时我总会先照顾场面，心里不舒服也会先忍一下。后来发现这不是懂事，而是很习惯先把关系稳住。",
+            "link_hint": "相关小入口放最后了，想顺手看看也可以。",
+            "hashtags": ["情绪能量", "自我观察"],
+            "style": "生活观察",
+            "variants": [variant, variant, variant],
+        }
+    )
+
+    assert any("xhs variants are not distinct" in issue for issue in issues)
+
+
+def test_fallback_xhs_notes_are_product_specific() -> None:
+    workplace = quiz_product_service._fallback_promotion_package("职场边界感测试")
+    relationship = quiz_product_service._fallback_promotion_package("亲密关系安全感测试")
+
+    assert workplace["title"] != relationship["title"]
+    assert workplace["style"] != relationship["style"]
+    assert "职场" in workplace["title"] or "上班" in workplace["body_main"]
+    assert "关系" in relationship["title"] or "安全感" in relationship["body_main"]
+    assert len({variant["title"] for variant in workplace["variants"]}) == 3
 
 
 def test_options_dict_normalizes_to_option_list() -> None:
@@ -1650,11 +1916,12 @@ def test_agent_prompts_include_strict_promotion_schema() -> None:
     assert "title" in XHS_PROMOTION_WRITER_PROMPT
     assert "body_main" in XHS_PROMOTION_WRITER_PROMPT
     assert "link_hint" in XHS_PROMOTION_WRITER_PROMPT
-    assert "先写一篇正常小红书笔记" in XHS_PROMOTION_WRITER_PROMPT
+    assert "3 篇角度不同的正常小红书笔记" in XHS_PROMOTION_WRITER_PROMPT
+    assert "variants" in XHS_PROMOTION_WRITER_PROMPT
     assert "hashtags 必须是数组" in XHS_PROMOTION_WRITER_PROMPT
 
 
-def test_final_quiz_generation_failure_raises_without_fallback(monkeypatch) -> None:
+def test_final_quiz_generation_failure_degrades_without_global_fallback(monkeypatch) -> None:
     class FailingLLM:
         model = "v4pro"
 
@@ -1663,11 +1930,18 @@ def test_final_quiz_generation_failure_raises_without_fallback(monkeypatch) -> N
 
     monkeypatch.setattr(quiz_product_generator, "get_settings", lambda: SimpleNamespace(quiz_generation_model="v4pro", quiz_generation_max_tokens=None))
 
-    with pytest.raises(RuntimeError, match="llm down"):
-        quiz_product_generator._generate_spec({"keyword": "赛博精神签"}, FailingLLM(), generation_mode="final")
+    generation = quiz_product_generator._generate_spec({"keyword": "赛博精神签"}, FailingLLM(), generation_mode="final")
+
+    assert generation.metadata["used_llm"] is True
+    assert generation.metadata["used_fallback"] is False
+    assert generation.metadata["degraded"] is True
+    assert "topic_strategist" in generation.metadata["degraded_stage"]
+    assert "self_review" in generation.metadata["degraded_stage"]
+    assert generation.metadata["final_quality_gate_warnings"]
+    assert len(generation.spec.questions) >= 15
 
 
-def test_final_quiz_generation_allows_fallback_only_when_requested(monkeypatch) -> None:
+def test_final_quiz_generation_allow_fallback_still_records_stage_degradation(monkeypatch) -> None:
     class FailingLLM:
         model = "v4pro"
 
@@ -1679,9 +1953,12 @@ def test_final_quiz_generation_allows_fallback_only_when_requested(monkeypatch) 
     generation = quiz_product_generator._generate_spec({"keyword": "赛博精神签"}, FailingLLM(), allow_fallback=True, generation_mode="final")
 
     assert generation.metadata["used_llm"] is True
-    assert generation.metadata["used_fallback"] is True
+    assert generation.metadata["used_fallback"] is False
+    assert generation.metadata["degraded"] is True
     assert generation.metadata["model"] == "v4pro"
-    assert "llm down" in generation.metadata["fallback_reason"]
+    assert generation.metadata["fallback_reason"] is None
+    assert "plan" in generation.metadata["degraded_stage"]
+    assert "questions" in generation.metadata["degraded_stage"]
     assert len(generation.spec.questions) >= 15
 
 
@@ -1766,6 +2043,126 @@ class StagedFakeLLM:
         return review
 
 
+def test_final_question_batches_have_progress_and_bounded_timeout(monkeypatch) -> None:
+    spec = _fallback_spec({"keyword": "亲密关系"})
+
+    class QuestionBatchLLM:
+        model = "deepseek-v4-pro"
+        timeout_seconds = 180
+        retry_count = 2
+        last_usage = {"total_tokens": 1}
+        last_response_chars = 100
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, int]] = []
+
+        def generate_json(self, system_prompt, user_prompt, **kwargs):
+            self.calls.append({"timeout_seconds": self.timeout_seconds, "retry_count": self.retry_count})
+            return {"questions": [question.model_dump() for question in spec.questions[:5]]}
+
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(deepseek_request_timeout_seconds=180, llm_stage_timeout_seconds=90, llm_stage_max_retries=1),
+    )
+    llm = QuestionBatchLLM()
+    progress: list[str] = []
+    plan = {"quiz_domain": "relationship", "dimensions": spec.dimensions}
+
+    questions = quiz_product_generator._generate_questions_in_batches(
+        {"keyword": "亲密关系", "quiz_domain": "relationship"},
+        plan,
+        "context",
+        llm,
+        {},
+        [],
+        progress.append,
+        generation_mode="final",
+    )
+
+    assert len(questions) == 18
+    assert len(llm.calls) == 4
+    assert all(call == {"timeout_seconds": 150, "retry_count": 0} for call in llm.calls)
+    assert "questions:batch 1-5/18" in progress
+    assert "questions:batch 16-18/18" in progress
+    assert llm.timeout_seconds == 180
+    assert llm.retry_count == 2
+
+
+def test_final_profile_batches_have_progress_and_bounded_timeout(monkeypatch) -> None:
+    spec = _fallback_spec({"keyword": "亲密关系"})
+
+    class ProfileBatchLLM:
+        model = "deepseek-v4-pro"
+        timeout_seconds = 180
+        retry_count = 2
+        last_usage = {"total_tokens": 1}
+        last_response_chars = 100
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, int]] = []
+
+        def generate_json(self, system_prompt, user_prompt, **kwargs):
+            self.calls.append({"timeout_seconds": self.timeout_seconds, "retry_count": self.retry_count})
+            return {"result_profiles": [profile.model_dump() for profile in spec.result_profiles[:2]]}
+
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(deepseek_request_timeout_seconds=180, llm_stage_timeout_seconds=90, llm_stage_max_retries=1),
+    )
+    llm = ProfileBatchLLM()
+    progress: list[str] = []
+    plan = {
+        "quiz_domain": "relationship",
+        "dimensions": spec.dimensions,
+        "result_profile_blueprints": [{"key": profile.key, "name": profile.name} for profile in spec.result_profiles[:8]],
+    }
+
+    profiles = quiz_product_generator._generate_profiles_in_batches(
+        plan,
+        "context",
+        llm,
+        {},
+        [],
+        progress.append,
+        generation_mode="final",
+    )
+
+    assert len(profiles) == 8
+    assert len(llm.calls) == 4
+    assert all(call == {"timeout_seconds": 150, "retry_count": 0} for call in llm.calls)
+    assert "result_profiles:profile 1-2/8" in progress
+    assert "result_profiles:profile 7-8/8" in progress
+    assert llm.timeout_seconds == 180
+    assert llm.retry_count == 2
+
+
+def test_final_bulk_generation_temporarily_uses_flash_model() -> None:
+    provider = DeepSeekProvider(settings=FakeDeepSeekSettings(), model="deepseek-v4-pro")
+    provider.configured_model = "deepseek-v4-pro"
+    provider.model = "deepseek-v4-pro"
+    provider.thinking_enabled = True
+    provider.reasoning_effort = "max"
+    provider.timeout_seconds = 180
+    provider.retry_count = 2
+
+    with quiz_product_generator._bulk_generation_stage_overrides(provider, "final", 150, 0):
+        assert provider.configured_model == "deepseek-v4-flash"
+        assert provider.model == "deepseek-v4-flash"
+        assert provider.thinking_enabled is False
+        assert provider.reasoning_effort == ""
+        assert provider.timeout_seconds == 150
+        assert provider.retry_count == 0
+
+    assert provider.configured_model == "deepseek-v4-pro"
+    assert provider.model == "deepseek-v4-pro"
+    assert provider.thinking_enabled is True
+    assert provider.reasoning_effort == "max"
+    assert provider.timeout_seconds == 180
+    assert provider.retry_count == 2
+
+
 class PreviewShortProfileLLM(StagedFakeLLM):
     def generate_json(self, system_prompt, user_prompt, **kwargs):
         if "阶段：result_profiles" in user_prompt:
@@ -1797,6 +2194,46 @@ class PreviewFailingQuestionLLM(StagedFakeLLM):
         if "阶段：questions" in user_prompt:
             self.calls.append("questions")
             raise RuntimeError("question timeout")
+        return super().generate_json(system_prompt, user_prompt, **kwargs)
+
+
+class FinalFailingPromotionLLM(StagedFakeLLM):
+    def generate_json(self, system_prompt, user_prompt, **kwargs):
+        if "阶段：promotion" in user_prompt:
+            self.calls.append("promotion")
+            raise RuntimeError("promotion timeout")
+        return super().generate_json(system_prompt, user_prompt, **kwargs)
+
+
+class FinalFailingPlanLLM(StagedFakeLLM):
+    def generate_json(self, system_prompt, user_prompt, **kwargs):
+        if "阶段：plan" in user_prompt:
+            self.calls.append("plan")
+            raise RuntimeError("plan timeout")
+        return super().generate_json(system_prompt, user_prompt, **kwargs)
+
+
+class FinalFailingTopicLLM(StagedFakeLLM):
+    def generate_json(self, system_prompt, user_prompt, **kwargs):
+        if "阶段：topic_strategist" in user_prompt:
+            self.calls.append("topic_strategist")
+            raise RuntimeError("topic timeout")
+        return super().generate_json(system_prompt, user_prompt, **kwargs)
+
+
+class FinalFailingRepairLLM(StagedFakeLLM):
+    def generate_json(self, system_prompt, user_prompt, **kwargs):
+        if "阶段：repair" in user_prompt:
+            self.calls.append("repair")
+            raise RuntimeError("repair timeout")
+        return super().generate_json(system_prompt, user_prompt, **kwargs)
+
+
+class FinalFailingSelfReviewLLM(StagedFakeLLM):
+    def generate_json(self, system_prompt, user_prompt, **kwargs):
+        if "自查完整 quiz product" in user_prompt:
+            self.calls.append("self_review")
+            raise RuntimeError("self review ssl eof")
         return super().generate_json(system_prompt, user_prompt, **kwargs)
 
 
@@ -2018,6 +2455,134 @@ def test_final_mode_keeps_self_review_and_repair(monkeypatch) -> None:
     assert generation.metadata["generation_mode"] == "final"
 
 
+def test_final_promotion_failure_degrades_instead_of_failing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(
+            quiz_generation_model="deepseek-v4-pro",
+            deepseek_model_fast="deepseek-v4-flash",
+            quiz_preview_model="deepseek-v4-flash",
+            quiz_final_model="deepseek-v4-pro",
+            quiz_generation_max_tokens=None,
+            deepseek_request_timeout_seconds=180,
+            llm_stage_timeout_seconds=90,
+            llm_stage_max_retries=1,
+        ),
+    )
+    llm = FinalFailingPromotionLLM()
+
+    generation = quiz_product_generator._generate_spec({"keyword": "亲密关系"}, llm, generation_mode="final")
+
+    assert generation.spec.xhs_promotion_package.title
+    assert generation.metadata["generation_mode"] == "final"
+    assert "promotion" in generation.metadata["degraded_stage"]
+    assert "promotion" in llm.calls
+    assert "self_review" in llm.calls
+
+
+def test_final_plan_failure_degrades_instead_of_failing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(
+            quiz_generation_model="deepseek-v4-pro",
+            deepseek_model_fast="deepseek-v4-flash",
+            quiz_preview_model="deepseek-v4-flash",
+            quiz_final_model="deepseek-v4-pro",
+            quiz_generation_max_tokens=None,
+            deepseek_request_timeout_seconds=180,
+            llm_stage_timeout_seconds=90,
+            llm_stage_max_retries=1,
+        ),
+    )
+    llm = FinalFailingPlanLLM()
+
+    generation = quiz_product_generator._generate_spec({"keyword": "亲密关系"}, llm, generation_mode="final")
+
+    assert generation.spec.title
+    assert "plan" in llm.calls
+    assert "plan" in generation.metadata["degraded_stage"]
+    assert generation.metadata["generation_mode"] == "final"
+
+
+def test_final_topic_failure_degrades_instead_of_failing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(
+            quiz_generation_model="deepseek-v4-pro",
+            deepseek_model_fast="deepseek-v4-flash",
+            quiz_preview_model="deepseek-v4-flash",
+            quiz_final_model="deepseek-v4-pro",
+            quiz_generation_max_tokens=None,
+            deepseek_request_timeout_seconds=180,
+            llm_stage_timeout_seconds=90,
+            llm_stage_max_retries=1,
+        ),
+    )
+    llm = FinalFailingTopicLLM()
+
+    generation = quiz_product_generator._generate_spec({"keyword": "亲密关系"}, llm, generation_mode="final")
+
+    assert generation.spec.title
+    assert "topic_strategist" in llm.calls
+    assert "topic_strategist" in generation.metadata["degraded_stage"]
+    assert generation.metadata["generation_mode"] == "final"
+
+
+def test_final_self_review_failure_degrades_instead_of_failing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(
+            quiz_generation_model="deepseek-v4-pro",
+            deepseek_model_fast="deepseek-v4-flash",
+            quiz_preview_model="deepseek-v4-flash",
+            quiz_final_model="deepseek-v4-pro",
+            quiz_generation_max_tokens=None,
+            deepseek_request_timeout_seconds=180,
+            llm_stage_timeout_seconds=90,
+            llm_stage_max_retries=1,
+        ),
+    )
+    llm = FinalFailingSelfReviewLLM()
+
+    generation = quiz_product_generator._generate_spec({"keyword": "亲密关系"}, llm, generation_mode="final")
+
+    assert generation.spec.title
+    assert "self_review" in llm.calls
+    assert "self_review" in generation.metadata["degraded_stage"]
+    assert generation.metadata["generation_mode"] == "final"
+    assert generation.metadata["self_review_score"] is not None
+    assert generation.metadata["final_quality_gate_warnings"]
+
+
+def test_self_review_final_uses_bounded_timeout_and_no_retry(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(deepseek_request_timeout_seconds=180, llm_stage_timeout_seconds=91, llm_stage_max_retries=2),
+    )
+
+    assert quiz_product_generator._self_review_timeout_seconds("final") == 90
+    assert quiz_product_generator._self_review_max_retries("final") == 0
+    assert quiz_product_generator._self_review_timeout_seconds("preview") == 91
+    assert quiz_product_generator._self_review_max_retries("preview") == 2
+
+
+def test_self_review_uses_compact_review_payload() -> None:
+    spec = _fallback_spec({"keyword": "亲密关系"})
+
+    full_payload = json.dumps(spec.model_dump(), ensure_ascii=False)
+    compact_payload = json.dumps(quiz_product_generator._compact_review_payload(spec), ensure_ascii=False)
+
+    assert len(compact_payload) < len(full_payload)
+    assert "score_ranges" not in compact_payload
+    assert "result_mappings" not in compact_payload
+    assert len(compact_payload) < 15000
+
+
 def test_result_profile_timeout_and_retry_config_exists(monkeypatch) -> None:
     monkeypatch.setattr(
         quiz_product_generator,
@@ -2027,7 +2592,7 @@ def test_result_profile_timeout_and_retry_config_exists(monkeypatch) -> None:
 
     assert quiz_product_generator._profile_timeout_seconds("preview") == 91
     assert quiz_product_generator._profile_max_retries("preview") == 1
-    assert quiz_product_generator._profile_max_retries("final") == 2
+    assert quiz_product_generator._profile_max_retries("final") == 0
 
 
 def test_degraded_profile_created_when_preview_profile_detail_fails(monkeypatch) -> None:
@@ -2212,6 +2777,38 @@ def test_duplicate_option_group_validation() -> None:
     assert any("duplicate option group" in issue for issue in issues)
 
 
+def test_quiz_quality_rejects_survey_like_questions_without_scene_or_real_choices() -> None:
+    spec = _valid_fake_quiz_spec()
+    payload = spec.model_dump()
+    payload["questions"][0]["question_text"] = "你有多容易回避冲突？"
+    payload["questions"][0]["scenario"] = "评估你的回避水平"
+    payload["questions"][0]["options"][0]["text"] = "非常符合"
+    payload["questions"][0]["options"][1]["text"] = "比较符合"
+    payload["questions"][0]["options"][2]["text"] = "不太符合"
+    payload["questions"][0]["options"][3]["text"] = "完全不符合"
+    survey_like = QuizProductSpec.model_validate(payload)
+
+    issues = quiz_product_generator._validate_quiz_quality(survey_like)
+
+    assert any("question too survey-like" in issue for issue in issues)
+    assert any("question lacks concrete consumer scene cue" in issue for issue in issues)
+    assert any("option text too scale-like" in issue for issue in issues)
+
+
+def test_quiz_quality_rejects_low_taste_mashup_title() -> None:
+    spec = _valid_fake_quiz_spec()
+    payload = spec.model_dump()
+    payload["title"] = "MBTI职场本命人格与赛博运势预言"
+    payload["subtitle"] = "赛博运势预言"
+    payload["product_title"] = "MBTI职场本命人格与赛博运势预言"
+    low_taste = QuizProductSpec.model_validate(payload)
+
+    issues = quiz_product_generator._validate_quiz_quality(low_taste)
+
+    assert any("low quality title" in issue for issue in issues)
+    assert any("weird workplace fortune mashup" in issue or "buzzword soup" in issue for issue in issues)
+
+
 def test_self_review_low_score_triggers_repair(monkeypatch) -> None:
     monkeypatch.setattr(quiz_product_generator, "get_settings", lambda: SimpleNamespace(quiz_generation_model="deepseek-v4-pro", quiz_generation_max_tokens=None))
     llm = StagedFakeLLM(low_review_once=True)
@@ -2242,7 +2839,7 @@ def test_low_quality_subscores_trigger_repair(monkeypatch, key, value) -> None:
     assert generation.metadata["repair_count"] == 1
 
 
-def test_repair_is_limited_to_two_attempts(monkeypatch) -> None:
+def test_repair_is_limited_to_one_attempt_and_warns(monkeypatch) -> None:
     monkeypatch.setattr(quiz_product_generator, "get_settings", lambda: SimpleNamespace(quiz_generation_model="deepseek-v4-pro", quiz_generation_max_tokens=None))
     llm = StagedFakeLLM(low_review_once=True, low_score_key="quality_score", low_score_value=60)
 
@@ -2255,10 +2852,39 @@ def test_repair_is_limited_to_two_attempts(monkeypatch) -> None:
 
     llm.generate_json = always_low
 
-    with pytest.raises(RuntimeError, match="quality validation failed"):
-        quiz_product_generator._generate_spec({"keyword": "赛博精神签"}, llm, generation_mode="final")
+    generation = quiz_product_generator._generate_spec({"keyword": "赛博精神签"}, llm, generation_mode="final")
 
-    assert llm.calls.count("repair") == 2
+    assert llm.calls.count("repair") == 1
+    assert generation.metadata["repair_count"] == 1
+    assert generation.metadata["final_quality_gate_warnings"]
+    assert "final_quality_gate" in generation.metadata["degraded_stage"]
+
+
+def test_final_repair_failure_degrades_instead_of_failing(monkeypatch) -> None:
+    monkeypatch.setattr(
+        quiz_product_generator,
+        "get_settings",
+        lambda: SimpleNamespace(
+            quiz_generation_model="deepseek-v4-pro",
+            deepseek_model_fast="deepseek-v4-flash",
+            quiz_preview_model="deepseek-v4-flash",
+            quiz_final_model="deepseek-v4-pro",
+            quiz_generation_max_tokens=None,
+            deepseek_request_timeout_seconds=180,
+            llm_stage_timeout_seconds=90,
+            llm_stage_max_retries=1,
+        ),
+    )
+    llm = FinalFailingRepairLLM(low_review_once=True, low_score_key="quality_score", low_score_value=60)
+
+    generation = quiz_product_generator._generate_spec({"keyword": "亲密关系"}, llm, generation_mode="final")
+
+    assert "repair" in llm.calls
+    assert generation.spec.title
+    assert generation.metadata["repair_count"] == 1
+    assert "repair" in generation.metadata["degraded_stage"]
+    assert "final_quality_gate" in generation.metadata["degraded_stage"]
+    assert generation.metadata["final_quality_gate_warnings"]
 
 
 def test_seed_demo_use_llm_failure_does_not_fallback_without_flag(monkeypatch) -> None:
@@ -2334,6 +2960,18 @@ def test_seed_demo_use_llm_allows_fallback_only_with_flag(monkeypatch) -> None:
     assert result["used_fallback"] is True
     assert result["provider"] == "deepseek"
     assert result["model"] == "v4pro"
+
+
+def test_unique_slug_falls_back_when_supabase_select_times_out(monkeypatch) -> None:
+    def fail_select(*args, **kwargs):
+        raise app_db.DatabaseError("Supabase select quiz_products timed out")
+
+    monkeypatch.setattr(quiz_product_generator, "select_rows", fail_select)
+
+    slug = quiz_product_generator._unique_slug("你的潜意识恋爱模式是什么")
+
+    assert slug.startswith("你的潜意识恋爱模式是什么-")
+    assert len(slug.rsplit("-", 1)[-1]) == 8
 
 
 def test_seed_demo_use_llm_force_regenerate_calls_provider(monkeypatch) -> None:

@@ -172,6 +172,7 @@ class XHSPromotionPackage(BaseModel):
     link_hint: str = ""
     hashtags: list[str] = Field(default_factory=list)
     style: str = ""
+    variants: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -192,6 +193,7 @@ class XHSPromotionPackage(BaseModel):
             "link_hint": str(value.get("link_hint") or "我把那个小测试放最后了，感兴趣可以自取。"),
             "hashtags": value.get("hashtags") or [],
             "style": str(value.get("style") or "生活观察"),
+            "variants": value.get("variants") or value.get("note_variants") or [],
         }
 
     @property

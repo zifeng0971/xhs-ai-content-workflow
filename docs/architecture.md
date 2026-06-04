@@ -42,6 +42,34 @@ Routes in `app/main.py` should stay thin. Business behavior belongs in `app/serv
 
 `/workflow/run-daily` runs generation, review, and asset creation, but never publishes automatically.
 
+## Quiz Generation Architecture
+
+```mermaid
+flowchart TD
+  A["Dashboard generate action"] --> B["Generation job runner"]
+  B --> C["Topic decision agent"]
+  C --> D["Quiz product generator"]
+  D --> E["Question writer"]
+  D --> F["Profile writer"]
+  D --> G["XHS note writer"]
+  D --> H["Quality critic"]
+  H --> I{"quality pass?"}
+  I -- "repair needed" --> D
+  I -- "accepted" --> J["Quiz product service"]
+  J --> K{"Supabase available?"}
+  K -- "yes" --> L["Supabase tables"]
+  K -- "no" --> M["local quiz store JSON"]
+  L --> N["Dashboard + quiz page"]
+  M --> N
+```
+
+Final-mode quiz generation now has two quality gates around the core content generator:
+
+- Pre-generation topic decision chooses a specific, user-facing angle before prompts are written. The goal is to avoid generic or awkward themes and push the model toward social, family, relationship, workplace, interpersonal, pet, and other naturally shareable angles.
+- Post-generation quality critic checks topic appeal, question quality, profile coherence, Xiaohongshu tone, and obvious weirdness from the user's point of view. If repair is needed, the generator gets compact revision guidance instead of restarting blindly.
+
+The dashboard job runner reports staged progress and degrades expensive review steps before the entire job times out. Persisted quiz products prefer Supabase, but `local_quiz_store` keeps demo generation usable when Supabase credentials, schema cache, or network access are unavailable.
+
 ## Feedback Loop
 
 ```mermaid

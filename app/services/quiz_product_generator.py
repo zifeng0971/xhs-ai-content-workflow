@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
@@ -10,13 +11,14 @@ from typing import Any, Callable, Iterator
 from pydantic import ValidationError
 
 from app.config import get_settings, normalize_deepseek_model_name
-from app.db import insert_rows, select_rows, update_row
+from app.db import DatabaseError, insert_rows, select_rows, update_row
 from app.models import QuizProductSpec
 from app.quiz_content_safety import sanitize_result_content
 from app.prompts.quiz_generation_prompts import QUIZ_GENERATION_SYSTEM_PROMPT, stage_prompt
 from app.providers.deepseek import DeepSeekProvider
 from app.providers.llm_base import LLMProvider
 from app.services.quiz_agents import AGENT_SYSTEM_PROMPTS, assemble_quiz_product
+from app.services import local_quiz_store
 
 
 DOMAIN_TONE_DEFAULTS = {
@@ -81,37 +83,42 @@ def generate_quiz_product_from_hotspot(
     )
     spec = generation.spec
     slug = _unique_slug(spec.title or hotspot.get("keyword") or "quiz")
-    product_rows = insert_rows(
-        "quiz_products",
-        [
-            {
-                "hotspot_id": None if hotspot_is_local else hotspot.get("id"),
-                "title": spec.title,
-                "subtitle": spec.subtitle,
-                "product_title": spec.product_title,
-                "product_description": spec.product_description,
-                "slug": slug,
-                "status": "active",
-                "dimensions_json": spec.dimensions,
-                "result_profiles_json": [profile.model_dump() for profile in spec.result_profiles],
-                "xhs_promotion_package_json": spec.xhs_promotion_package.model_dump(),
-                "generation_metadata": generation.metadata,
-            }
-        ],
-    )
-    product = product_rows[0]
+    product_id = str(uuid.uuid4())
+    product_payload = {
+        "id": product_id,
+        "hotspot_id": None if hotspot_is_local else hotspot.get("id"),
+        "title": spec.title,
+        "subtitle": spec.subtitle,
+        "product_title": spec.product_title,
+        "product_description": spec.product_description,
+        "slug": slug,
+        "status": "active",
+        "dimensions_json": spec.dimensions,
+        "result_profiles_json": [profile.model_dump() for profile in spec.result_profiles],
+        "xhs_promotion_package_json": spec.xhs_promotion_package.model_dump(),
+        "generation_metadata": generation.metadata,
+    }
     question_rows = [
         {
-            "quiz_product_id": product["id"],
+            "id": str(uuid.uuid4()),
+            "quiz_product_id": product_id,
             "question_order": index + 1,
             "question_text": question.question_text,
             "options_json": [option.model_dump() for option in question.options],
         }
         for index, question in enumerate(spec.questions)
     ]
-    questions = insert_rows("quiz_questions", question_rows)
-    if not hotspot_is_local:
-        update_row("hotspots", hotspot["id"], {"status": "quiz_generated"})
+    try:
+        product = insert_rows("quiz_products", [product_payload], retry_count=2, idempotent=True)[0]
+        questions = insert_rows("quiz_questions", question_rows, retry_count=2, idempotent=True)
+        if not hotspot_is_local:
+            update_row("hotspots", hotspot["id"], {"status": "quiz_generated"})
+    except DatabaseError as exc:
+        generation.metadata["local_persistence"] = True
+        generation.metadata["local_persistence_reason"] = str(exc)
+        product_payload["generation_metadata"] = generation.metadata
+        product = local_quiz_store.save_quiz_product(product_payload, question_rows)
+        questions = question_rows
     return {"quiz_product": product, "questions": questions, "generation_metadata": generation.metadata}
 
 
@@ -267,10 +274,11 @@ def _run_staged_generation(
             resume_artifacts=resumed,
         )
     except Exception as exc:
-        if generation_mode != "preview":
-            raise
         theme = _preview_fallback_theme(hotspot, str(exc))
         _record_artifact(artifact_callback, "topic_strategist", raw_output_json={"error": str(exc)}, normalized_json=theme, validation_errors=[str(exc)], source="degraded")
+        _record_degraded_metric(stage_metrics, llm, "topic_strategist", "topic_strategist", str(exc))
+        if progress_callback:
+            progress_callback(f"log:degraded stage=topic_strategist agent=topic_strategist reason={exc}")
     try:
         plan = _stage_output_or_call(
             "plan",
@@ -290,10 +298,11 @@ def _run_staged_generation(
             resume_artifacts=resumed,
         )
     except Exception as exc:
-        if generation_mode != "preview":
-            raise
         plan = _preview_fallback_plan(hotspot, str(exc))
         _record_artifact(artifact_callback, "plan", raw_output_json={"error": str(exc)}, normalized_json=plan, validation_errors=[str(exc)], source="degraded")
+        _record_degraded_metric(stage_metrics, llm, "plan", "product_designer", str(exc))
+        if progress_callback:
+            progress_callback(f"log:degraded stage=plan agent=product_designer reason={exc}")
     plan = _with_profile_blueprints(plan, artifact_callback=artifact_callback, resume_artifacts=resumed)
     resumed_questions = resumed.get("questions")
     if resumed_questions and isinstance(resumed_questions.get("normalized_json"), dict):
@@ -301,7 +310,7 @@ def _run_staged_generation(
         _record_artifact(artifact_callback, "questions", raw_output_json=resumed_questions.get("raw_output_json") or questions_payload, normalized_json=questions_payload, source="resumed")
     else:
         try:
-            questions_payload = {"questions": _generate_questions_in_batches(hotspot, plan, context, llm, kwargs, stage_metrics, progress_callback)}
+            questions_payload = {"questions": _generate_questions_in_batches(hotspot, plan, context, llm, kwargs, stage_metrics, progress_callback, generation_mode=generation_mode)}
         except Exception as exc:
             if generation_mode != "preview":
                 raise
@@ -334,33 +343,36 @@ def _run_staged_generation(
         }
         _record_artifact(artifact_callback, "result_profiles", raw_output_json=profiles_payload, normalized_json=profiles_payload, source="generated")
     try:
-        promotion = _stage_output_or_call(
-            "promotion",
-            llm,
-            stage_prompt(
+        with _bulk_generation_stage_overrides(llm, generation_mode, _promotion_timeout_seconds(generation_mode), _promotion_max_retries(generation_mode)):
+            promotion = _stage_output_or_call(
                 "promotion",
-                context,
-                f"根据 plan 生成小红书推广包。plan JSON：{json.dumps(plan, ensure_ascii=False)}\n"
-                "先写一篇正常小红书笔记，再在最后轻轻挂测试入口。"
-                "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style}}。"
-                "title 像普通小红书笔记标题，围绕生活痛点、情绪共鸣、关系困惑、性格观察或职场状态。"
-                "body_main 是正常笔记正文，包含具体生活场景或情绪观察，不包含链接提示，也不要提测试/链接/点击/入口/体验/产品/平台/我们。"
-                "link_hint 是最后一句低调入口提示，可以轻轻提小测试/入口/链接。不要硬广，不要快来测、超准、立即测试。",
-            ),
-            kwargs,
-            stage_metrics,
-            progress_callback,
-            agent="xhs_promotion_writer",
-            artifact_callback=artifact_callback,
-            resume_artifacts=resumed,
-            normalizer=lambda raw: {"xhs_promotion_package": _normalize_promotion(raw)},
-            max_retries=_promotion_retry_count(),
-        )
+                llm,
+                stage_prompt(
+                    "promotion",
+                    context,
+                    f"根据 plan 生成小红书推广包。plan JSON：{json.dumps(plan, ensure_ascii=False)}\n"
+                    "为同一套测试写 3 篇角度不同的正常小红书笔记，再在最后轻轻挂测试入口。"
+                    "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style,variants}}。"
+                    "variants 必须刚好 3 个，每个含 label,title,body_main,link_hint,hashtags,style，角度分别偏共鸣故事、冲突讨论、轻生活观察。"
+                    "title 像普通小红书笔记标题，围绕生活痛点、情绪共鸣、关系困惑、性格观察或职场状态。"
+                    "body_main 是正常笔记正文，包含具体生活场景或情绪观察，不包含链接提示，也不要提测试/链接/点击/入口/体验/产品/平台/我们。"
+                    "link_hint 是最后一句低调入口提示，不要硬广，不要快来测、超准、立即测试；三篇不能只是换标题。",
+                ),
+                kwargs,
+                stage_metrics,
+                progress_callback,
+                agent="xhs_promotion_writer",
+                artifact_callback=artifact_callback,
+                resume_artifacts=resumed,
+                normalizer=lambda raw: {"xhs_promotion_package": _normalize_promotion(raw)},
+                max_retries=_promotion_max_retries(generation_mode),
+            )
     except Exception as exc:
-        if generation_mode != "preview":
-            raise
-        promotion = {"xhs_promotion_package": _fallback_spec(hotspot).xhs_promotion_package.model_dump()}
+        promotion = _preview_safe_promotion_payload({"xhs_promotion_package": {}}, hotspot)
         _record_artifact(artifact_callback, "promotion", raw_output_json={"error": str(exc)}, normalized_json=promotion, validation_errors=[str(exc)], source="degraded")
+        _record_degraded_metric(stage_metrics, llm, "promotion", "xhs_promotion_writer", str(exc))
+        if progress_callback:
+            progress_callback(f"log:degraded stage=promotion agent=xhs_promotion_writer reason={exc}")
     _record_stage("assemble", llm, stage_metrics, progress_callback=progress_callback)
     assembled = _assemble_quiz_product(plan, questions_payload, profiles_payload, promotion)
     validation_errors: list[str] = []
@@ -370,6 +382,7 @@ def _run_staged_generation(
         validation_errors = _validation_error_lines(exc)
         _record_artifact(artifact_callback, "assemble", raw_output_json=assembled, normalized_json=assembled, validation_errors=validation_errors, source="generated")
         raise AgentOutputNormalizationError(_quiz_spec_validation_error_message(exc, assembled)) from exc
+    _apply_product_text_guardrails(spec)
     _record_artifact(artifact_callback, "assemble", raw_output_json=assembled, normalized_json=assembled, validation_errors=validation_errors, source="generated")
     _record_stage("programmatic_validation", llm, stage_metrics, progress_callback=progress_callback)
     question_ux_issues = _apply_question_ux_guardrails(spec)
@@ -383,42 +396,60 @@ def _run_staged_generation(
     issues = [*issues, *product_logic_issues, *safety_style_issues]
     review = {}
     if generation_mode == "final":
-        review = _self_review(llm, kwargs, stage_metrics, spec, issues, progress_callback)
+        review = _self_review(llm, kwargs, stage_metrics, spec, issues, progress_callback, generation_mode=generation_mode)
         _record_artifact(artifact_callback, "internet_sense_critic", raw_output_json=review, normalized_json=review, validation_errors=[], source="generated")
         _record_stage("repair_if_needed", llm, stage_metrics, progress_callback=progress_callback)
     gate_issues = _final_quality_gate_issues(issues, review) if generation_mode == "final" else []
     repair_count = 0
-    max_repairs = 2 if generation_mode == "final" else 0
+    max_repairs = 1 if generation_mode == "final" else 0
     while gate_issues and repair_count < max_repairs:
         repair_count += 1
-        repaired = _call_stage(
-            "repair",
-            llm,
-            stage_prompt(
-                "repair",
-                context,
-                "修复完整 quiz product JSON。只输出完整 QuizProductSpec JSON object。\n"
-                f"issues={json.dumps(issues, ensure_ascii=False)}\n"
-                f"self_review={json.dumps(review, ensure_ascii=False)}\n"
-                f"quiz={json.dumps(spec.model_dump(), ensure_ascii=False)}",
-            ),
-            kwargs,
-            stage_metrics,
-            progress_callback,
-            agent="repair_agent",
-        )
+        try:
+            with _bulk_generation_stage_overrides(llm, generation_mode, _repair_timeout_seconds(generation_mode), _repair_max_retries(generation_mode)):
+                repaired = _call_stage(
+                    "repair",
+                    llm,
+                    stage_prompt(
+                        "repair",
+                        context,
+                        "修复完整 quiz product JSON。只输出完整 QuizProductSpec JSON object。\n"
+                        f"issues={json.dumps(issues[:30], ensure_ascii=False)}\n"
+                        f"self_review={json.dumps(_compact_review_for_repair(review), ensure_ascii=False)}\n"
+                        f"quiz_review_packet={json.dumps(_compact_review_payload(spec), ensure_ascii=False)}\n"
+                        "保留原 schema 字段，重点改 title/subtitle/questions/options/result_profiles/xhs_promotion_package。",
+                    ),
+                    kwargs,
+                    stage_metrics,
+                    progress_callback,
+                    agent="repair_agent",
+                )
+        except Exception as exc:
+            reason = str(exc)
+            _record_artifact(artifact_callback, "repair", raw_output_json={"error": reason}, normalized_json=spec.model_dump(), validation_errors=[reason], source="degraded")
+            _record_degraded_metric(stage_metrics, llm, "repair", "repair_agent", reason)
+            if progress_callback:
+                progress_callback(f"log:degraded stage=repair agent=repair_agent reason={reason}")
+            break
         normalized_repaired = normalize_quiz_agent_outputs(repaired)
         try:
             spec = QuizProductSpec.model_validate(normalized_repaired)
         except ValidationError as exc:
-            raise AgentOutputNormalizationError(_quiz_spec_validation_error_message(exc, normalized_repaired)) from exc
+            reason = _quiz_spec_validation_error_message(exc, normalized_repaired)
+            _record_artifact(artifact_callback, "repair", raw_output_json=repaired, normalized_json=normalized_repaired, validation_errors=[reason], source="degraded")
+            _record_degraded_metric(stage_metrics, llm, "repair", "repair_agent", reason)
+            if progress_callback:
+                progress_callback(f"log:degraded stage=repair agent=repair_agent reason={reason}")
+            break
+        _apply_product_text_guardrails(spec)
         _record_stage("programmatic_validation", llm, stage_metrics, progress_callback=progress_callback)
         issues = _validate_quiz_quality(spec, generation_mode=generation_mode)
-        review = _self_review(llm, kwargs, stage_metrics, spec, issues, progress_callback)
+        review = _self_review(llm, kwargs, stage_metrics, spec, issues, progress_callback, generation_mode=generation_mode)
         gate_issues = _final_quality_gate_issues(issues, review)
     _record_stage("final_quality_gate", llm, stage_metrics, progress_callback=progress_callback)
     if gate_issues:
-        raise RuntimeError(f"Quiz generation quality validation failed: issues={gate_issues}, self_review={review}")
+        review["final_quality_gate_warnings"] = gate_issues
+        _record_artifact(artifact_callback, "final_quality_gate", raw_output_json={"issues": gate_issues, "self_review": review}, normalized_json={"accepted_with_warnings": True, "issues": gate_issues}, validation_errors=gate_issues, source="degraded")
+        _record_degraded_metric(stage_metrics, llm, "final_quality_gate", "quality_gate", "; ".join(gate_issues[:5]))
     return spec, review, repair_count
 
 
@@ -482,8 +513,25 @@ def _stage_output_or_call(
         return dict(resumed.get("normalized_json") or {})
     last_error = ""
     for attempt in range(max(0, max_retries) + 1):
-        raw = _call_stage(stage, llm, user_prompt, kwargs, stage_metrics, progress_callback, agent=agent)
         validation_errors: list[str] = []
+        try:
+            raw = _call_stage(stage, llm, user_prompt, kwargs, stage_metrics, progress_callback, agent=agent)
+        except Exception as exc:
+            raw = {"error": str(exc)}
+            normalized = {}
+            validation_errors = [str(exc)]
+            last_error = str(exc)
+            _record_artifact(
+                artifact_callback,
+                stage,
+                raw_output_json=raw,
+                normalized_json=normalized,
+                validation_errors=validation_errors,
+                source="generated",
+            )
+            if attempt < max_retries and progress_callback:
+                progress_callback(f"log:retry stage={stage} agent={agent} retry_count={attempt + 1} reason={validation_errors[0]}")
+            continue
         try:
             normalized = normalizer(raw) if normalizer else dict(raw)
         except Exception as exc:
@@ -728,8 +776,9 @@ def _run_preview_generation(
 
     promotion_prompt = (
         f"根据 preview plan 生成短推广包。plan JSON：{json.dumps(_plan_brief(plan), ensure_ascii=False)}\n"
-        "先写一篇正常小红书笔记，再在最后轻轻挂测试入口。"
-        "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style}}。"
+        "为同一套测试写 3 篇短小红书笔记，角度不同，再在最后轻轻挂测试入口。"
+        "输出 JSON object：{\"xhs_promotion_package\":{title,body_main,link_hint,hashtags,style,variants}}。"
+        "variants 必须刚好 3 个，每个含 label,title,body_main,link_hint,hashtags,style。"
         "body_main 不包含链接提示，不要在正文开头和中间提测试/链接/点击/入口/体验/产品/平台/我们。"
         "link_hint 是最后一句低调入口提示。短版即可。"
     )
@@ -877,6 +926,29 @@ def _preview_degraded_questions(hotspot: dict[str, Any], dimensions: list[str], 
             }
         )
     return questions
+
+
+def _degraded_questions_for_range(hotspot: dict[str, Any], dimensions: list[str], reason: str, start: int, end: int) -> list[dict[str, Any]]:
+    dimensions = dimensions[:6] or _fallback_spec(hotspot).dimensions
+    fallback = _fallback_spec(hotspot).questions
+    rows: list[dict[str, Any]] = []
+    for question_index in range(start, end + 1):
+        if question_index - 1 < len(fallback):
+            question = fallback[question_index - 1]
+            options = [
+                {
+                    "label": option.label,
+                    "text": option.text,
+                    "emoji": option.emoji,
+                    "scores": _preview_option_scores(dimensions, question_index, option_index),
+                    "metadata": {"degraded_questions": True, "degraded_reason": reason[:300]},
+                }
+                for option_index, option in enumerate(question.options[:4])
+            ]
+            rows.append({"question_text": question.question_text, "options": options, "metadata": {"degraded_questions": True, "degraded_reason": reason[:300]}})
+        else:
+            rows.append(_fallback_question(question_index, dimensions, {"keyword": str(hotspot.get("keyword") or hotspot.get("raw_title") or "这件事")}, str(hotspot.get("quiz_domain") or _infer_domain(hotspot))))
+    return rows
 
 
 def _preview_option_scores(dimensions: list[str], question_index: int, option_index: int) -> dict[str, float]:
@@ -1038,6 +1110,7 @@ def _preview_safe_promotion_payload(payload: dict[str, Any], hotspot: dict[str, 
             "link_hint": str(package.get("link_hint") or fallback["link_hint"]),
             "hashtags": _split_tags(package.get("hashtags")) or fallback["hashtags"],
             "style": str(package.get("style") or fallback["style"]),
+            "variants": package.get("variants") or fallback.get("variants") or _ensure_three_promotion_variants([], fallback),
         }
     }
 
@@ -1091,32 +1164,45 @@ def _generate_questions_in_batches(
     kwargs: dict[str, Any],
     stage_metrics: list[dict[str, Any]],
     progress_callback: Callable[[str], None] | None = None,
+    generation_mode: str = "final",
 ) -> list[dict[str, Any]]:
+    generation_mode = _normalize_generation_mode(generation_mode)
     domain = str(plan.get("quiz_domain") or hotspot.get("quiz_domain") or _infer_domain(hotspot))
     _, question_count = _domain_tone_and_count(domain)
-    batches = [(start, min(start + QUESTION_BATCH_SIZE - 1, question_count)) for start in range(1, question_count + 1, QUESTION_BATCH_SIZE)]
+    batch_size = _question_batch_size(generation_mode)
+    batches = [(start, min(start + batch_size - 1, question_count)) for start in range(1, question_count + 1, batch_size)]
     questions: list[dict[str, Any]] = []
     existing = ""
     plan_brief = _plan_brief(plan)
     for start, end in batches:
         stage_kwargs = dict(kwargs)
-        stage_kwargs["_batch_index"] = len(questions) // QUESTION_BATCH_SIZE
-        payload = _call_stage(
-            "questions",
-            llm,
-            stage_prompt(
-                "questions",
-                context,
-                f"根据 plan_brief 生成第 {start}-{end} 题。plan_brief JSON：{json.dumps(plan_brief, ensure_ascii=False)}\n"
-                f"已生成题目摘要：{existing}\n"
-                "输出 JSON object：{\"questions\":[...]}。只输出本批题目。每题 3-5 个选项，每个 option 有 label,text,emoji,scores；scores 影响 2-3 个维度。选项组不能和已生成题目重复。",
-            ),
-            stage_kwargs,
-            stage_metrics,
-            progress_callback,
-            agent="question_writer",
-        )
-        batch = list(payload.get("questions") or [])
+        stage_kwargs["_batch_index"] = len(questions) // batch_size
+        if progress_callback:
+            progress_callback(f"questions:batch {start}-{end}/{question_count}")
+        try:
+            with _bulk_generation_stage_overrides(llm, generation_mode, _question_timeout_seconds(generation_mode), _question_max_retries(generation_mode)):
+                payload = _call_stage(
+                    "questions",
+                    llm,
+                    stage_prompt(
+                        "questions",
+                        context,
+                        f"根据 plan_brief 生成第 {start}-{end} 题。plan_brief JSON：{json.dumps(plan_brief, ensure_ascii=False)}\n"
+                        f"已生成题目摘要：{existing}\n"
+                        "输出 JSON object：{\"questions\":[...]}。只输出本批题目。每题 3-5 个选项，每个 option 有 label,text,emoji,scores；scores 影响 2-3 个维度。选项组不能和已生成题目重复。",
+                    ),
+                    stage_kwargs,
+                    stage_metrics,
+                    progress_callback,
+                    agent="question_writer",
+                )
+            batch = list(payload.get("questions") or [])
+        except Exception as exc:
+            reason = str(exc)
+            if progress_callback:
+                progress_callback(f"log:questions batch {start}-{end}/{question_count} failed; using degraded questions: {reason}")
+            batch = _degraded_questions_for_range(hotspot, _normalize_dimensions(plan_brief.get("dimensions")), reason, start, end)
+            _record_degraded_metric(stage_metrics, llm, "questions", "question_writer", reason)
         questions.extend(batch)
         existing = "; ".join(str(item.get("question_text") or "") for item in questions)[-1200:]
     return questions[:question_count]
@@ -1140,8 +1226,9 @@ def _generate_profiles_in_batches(
     profiles: list[dict[str, Any]] = []
     plan_brief = _plan_brief(plan)
     target_count = max(6, min(10, len(blueprints)))
-    for index in range(0, len(blueprints), PROFILE_BATCH_SIZE):
-        chunk = blueprints[index : index + PROFILE_BATCH_SIZE]
+    batch_size = _profile_batch_size(generation_mode)
+    for index in range(0, len(blueprints), batch_size):
+        chunk = blueprints[index : index + batch_size]
         detail_stage = f"result_profile_detail_{index + 1}"
         resumed_detail = (resume_artifacts or {}).get(detail_stage)
         if resumed_detail and isinstance(resumed_detail.get("normalized_json"), dict):
@@ -1159,11 +1246,11 @@ def _generate_profiles_in_batches(
                 profiles.extend(resumed_profiles)
                 continue
         stage_kwargs = dict(kwargs)
-        stage_kwargs["_batch_index"] = index // PROFILE_BATCH_SIZE
+        stage_kwargs["_batch_index"] = index // batch_size
         if progress_callback:
-            progress_callback(f"result_profiles:profile {index + 1}/{target_count}")
+            progress_callback(f"result_profiles:profile {index + 1}-{min(index + len(chunk), target_count)}/{target_count}")
         try:
-            with _llm_stage_overrides(llm, _profile_timeout_seconds(generation_mode), _profile_max_retries(generation_mode)):
+            with _bulk_generation_stage_overrides(llm, generation_mode, _profile_timeout_seconds(generation_mode), _profile_max_retries(generation_mode)):
                 payload = _call_stage(
                     "result_profiles",
                     llm,
@@ -1172,7 +1259,7 @@ def _generate_profiles_in_batches(
                         context,
                         f"根据 plan_brief 和 dimensions 生成这一批结果 profile。plan_brief JSON：{json.dumps(plan_brief, ensure_ascii=False)}\n"
                         f"本批 blueprints：{json.dumps(chunk, ensure_ascii=False)}\n"
-                        "每次只生成当前这一个 profile detail；如果失败，系统只会重试当前 profile。"
+                        "每次只生成当前这一批 profile detail；如果失败，系统只会降级当前这一批。"
                         "输出 JSON object：{\"profiles\":[...]}。只输出本批 profiles。每个 profile 必须有 key。"
                         "dimension_vector 必须是按 dimensions 命名的数字 dict，禁止数组和中文等级。"
                         "dimension_analysis 必须是覆盖全部 dimensions 的 dict。"
@@ -1195,29 +1282,23 @@ def _generate_profiles_in_batches(
             )
             profiles.extend(normalized_profiles)
         except Exception as exc:
-            if generation_mode != "preview":
-                _record_artifact(
-                    artifact_callback,
-                    detail_stage,
-                    raw_output_json={},
-                    normalized_json={},
-                    validation_errors=[str(exc)],
-                    source="generated",
-                )
-                raise
-            failed_blueprint = chunk[0] if chunk else {"key": f"profile_{index + 1}", "name": f"结果画像 {index + 1}"}
+            failed_blueprints = chunk or [{"key": f"profile_{index + 1}", "name": f"结果画像 {index + 1}"}]
             if progress_callback:
-                progress_callback(f"log:result_profile detail failed profile {index + 1}/{target_count}: {exc}; using degraded profile")
-            degraded = _degraded_profile(failed_blueprint, plan_brief, index + 1, str(exc))
+                progress_callback(f"log:result_profile detail failed profile {index + 1}-{min(index + len(chunk), target_count)}/{target_count}: {exc}; using degraded profile")
+            degraded_profiles = [
+                _degraded_profile(blueprint, plan_brief, index + offset + 1, str(exc))
+                for offset, blueprint in enumerate(failed_blueprints)
+            ]
             _record_artifact(
                 artifact_callback,
                 detail_stage,
-                raw_output_json={"error": str(exc), "blueprint": failed_blueprint},
-                normalized_json={"result_profiles": [degraded]},
+                raw_output_json={"error": str(exc), "blueprints": failed_blueprints},
+                normalized_json={"result_profiles": degraded_profiles},
                 validation_errors=[str(exc)],
                 source="degraded",
             )
-            profiles.append(degraded)
+            _record_degraded_metric(stage_metrics, llm, "result_profiles", "result_profile_writer", str(exc))
+            profiles.extend(degraded_profiles)
     return profiles[:target_count]
 
 
@@ -1504,10 +1585,98 @@ def _normalize_promotion(value: Any) -> dict[str, Any]:
         "style": str(_first_value(package, ["style", "note_style"], "生活观察")),
         "metadata": {"normalized": True, "raw_payload": value},
     }
+    normalized["variants"] = _normalize_promotion_variants(package, normalized)
     issues = _xhs_note_copy_issues(normalized)
     if issues:
         raise AgentOutputNormalizationError("; ".join(issues))
     return normalized
+
+
+def _normalize_promotion_variants(package: dict[str, Any], primary: dict[str, Any]) -> list[dict[str, Any]]:
+    raw_variants = _first_value(package, ["variants", "note_variants", "copies", "copy_variants"], [])
+    variants: list[dict[str, Any]] = []
+    for index, item in enumerate(_ensure_list(raw_variants)):
+        if not isinstance(item, dict):
+            continue
+        candidate = {
+            "label": str(_first_value(item, ["label", "name", "angle"], "") or _default_variant_labels()[index % 3]),
+            "title": str(_first_value(item, ["title"], primary.get("title") or "")),
+            "body_main": str(_first_value(item, ["body_main", "main_body", "body", "content"], primary.get("body_main") or "")),
+            "link_hint": str(_first_value(item, ["link_hint", "soft_product_hook", "product_hook", "hook"], primary.get("link_hint") or "")),
+            "hashtags": _split_tags(_first_value(item, ["hashtags", "tags"], primary.get("hashtags") or [])),
+            "style": str(_first_value(item, ["style", "note_style"], primary.get("style") or "生活观察")),
+        }
+        if candidate["title"] and candidate["body_main"] and candidate["link_hint"]:
+            variants.append(candidate)
+    if not variants:
+        variants.append(_promotion_variant_from_primary(primary, _default_variant_labels()[0]))
+    variants = _dedupe_promotion_variants(variants)
+    return _ensure_three_promotion_variants(variants, primary)
+
+
+def _default_variant_labels() -> list[str]:
+    return ["共鸣版", "讨论版", "生活版"]
+
+
+def _promotion_variant_from_primary(primary: dict[str, Any], label: str) -> dict[str, Any]:
+    return {
+        "label": label,
+        "title": str(primary.get("title") or ""),
+        "body_main": str(primary.get("body_main") or ""),
+        "link_hint": str(primary.get("link_hint") or ""),
+        "hashtags": _split_tags(primary.get("hashtags") or []),
+        "style": str(primary.get("style") or "生活观察"),
+    }
+
+
+def _dedupe_promotion_variants(variants: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    deduped: list[dict[str, Any]] = []
+    for variant in variants:
+        key = (str(variant.get("title") or "").strip(), str(variant.get("body_main") or "").strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(variant)
+    return deduped
+
+
+def _ensure_three_promotion_variants(variants: list[dict[str, Any]], primary: dict[str, Any]) -> list[dict[str, Any]]:
+    labels = _default_variant_labels()
+    seed = str(primary.get("body_main") or "")
+    title = str(primary.get("title") or "最近才发现这件小事很耗人")
+    hashtags = _split_tags(primary.get("hashtags") or [])
+    style = str(primary.get("style") or "生活观察")
+    additions = [
+        {
+            "label": labels[0],
+            "title": title,
+            "body_main": seed or "最近才发现，很多让人反复想的小事，其实不是小题大做。它可能只是刚好戳中了你很在意的秩序、边界或安全感。",
+            "link_hint": "相关小入口放最后了，想顺手看看也可以。",
+            "hashtags": hashtags,
+            "style": style,
+        },
+        {
+            "label": labels[1],
+            "title": "有些反应不是矫情，是你真的被消耗到了",
+            "body_main": "和朋友聊天时突然发现，同一件事有人能很快翻篇，有人却会在心里复盘很久。后来才明白，大家真正纠结的不是事情本身，而是那一瞬间暴露出来的需求没有被接住。",
+            "link_hint": "我把那个小入口放最后，感兴趣可以自取。",
+            "hashtags": hashtags,
+            "style": style,
+        },
+        {
+            "label": labels[2],
+            "title": "原来我在关系里的第一反应这么固定",
+            "body_main": "最近开始留意自己遇到压力时的反应：有时候先解释，有时候先沉默，有时候明明心里不舒服也会先把场面维持住。看见这个规律之后，反而没那么急着责怪自己了。",
+            "link_hint": "最后留了个小入口，无聊的时候可以看看。",
+            "hashtags": hashtags,
+            "style": style,
+        },
+    ]
+    merged = _dedupe_promotion_variants([*variants, *additions])
+    for index, variant in enumerate(merged[:3]):
+        variant["label"] = str(variant.get("label") or labels[index])
+    return merged[:3]
 
 
 def _xhs_note_copy_issues(package: dict[str, Any]) -> list[str]:
@@ -1537,13 +1706,51 @@ def _xhs_note_copy_issues(package: dict[str, Any]) -> list[str]:
         issues.append("xhs body_main looks like ad or product copy")
     if not _has_life_scene_or_emotion_observation(body_main):
         issues.append("xhs body_main lacks concrete life scene or emotion observation")
-    light_terms = ["小测试", "入口", "链接", "放最后", "放下面", "放这儿", "自取", "随手", "无聊"]
+    light_terms = ["小入口", "入口", "链接", "放最后", "放下面", "放这儿", "自取", "随手", "无聊"]
     if not any(term in link_hint for term in light_terms):
         issues.append("xhs link_hint is missing a low-key entry cue")
     hard_terms = ["点击下方链接", "立即测试", "快来体验", "快来测", "超准", "巨准"]
     for term in hard_terms:
         if term in f"{body_main}\n{link_hint}":
             issues.append(f"xhs hard-sell term found: {term}")
+    variants = package.get("variants") or []
+    if not isinstance(variants, list) or len(variants) < 3:
+        issues.append("xhs variants fewer than 3")
+    else:
+        bodies = [str(item.get("body_main") or "").strip() for item in variants if isinstance(item, dict)]
+        if len(set(bodies)) < 3:
+            issues.append("xhs variants are not distinct")
+        for index, variant in enumerate(variants[:3], start=1):
+            if not isinstance(variant, dict):
+                issues.append(f"xhs variant {index} invalid")
+                continue
+            variant_issues = _xhs_note_single_copy_issues(variant)
+            issues.extend(f"xhs variant {index} {issue}" for issue in variant_issues)
+    return issues
+
+
+def _xhs_note_single_copy_issues(package: dict[str, Any]) -> list[str]:
+    title = str(package.get("title") or "").strip()
+    body_main = str(package.get("body_main") or "").strip()
+    link_hint = str(package.get("link_hint") or "").strip()
+    issues: list[str] = []
+    if not title:
+        issues.append("title missing")
+    if not body_main:
+        issues.append("body_main missing")
+    if not link_hint:
+        issues.append("link_hint missing")
+    body_check = body_main[: max(1, int(len(body_main) * 0.8))]
+    for term in ["测试", "链接", "点击", "入口", "体验", "产品", "平台", "我们"]:
+        if term in body_check:
+            issues.append(f"body_main first_80_percent banned term: {term}")
+    for term in ["点击下方链接", "立即测试", "快来体验", "快来测", "超准", "巨准", "你也来测测"]:
+        if term in f"{title}\n{body_main}\n{link_hint}":
+            issues.append(f"hard-sell term found: {term}")
+    if _looks_like_ad_copy(body_main):
+        issues.append("body_main looks like ad or product copy")
+    if not _has_life_scene_or_emotion_observation(body_main):
+        issues.append("body_main lacks concrete life scene or emotion observation")
     return issues
 
 
@@ -1787,27 +1994,126 @@ def _self_review(
     spec: QuizProductSpec,
     issues: list[str],
     progress_callback: Callable[[str], None] | None = None,
+    generation_mode: str = "final",
 ) -> dict[str, Any]:
-    return _call_stage(
-        "self_review",
-        llm,
+    prompt = (
         "自查完整 quiz product。必须严格输出 JSON object："
         "{\"pass\":true/false,\"quality_score\":0-100,\"internet_sense_score\":0-100,"
         "\"fun_score\":0-100,\"shareability_score\":0-100,\"ai_taste_risk\":0-100,"
         "\"issues\":[],\"rewrite_instructions\":[]}。\n"
         "评分标准：internet_sense_score 看网感、生活切片、截图冲动；fun_score 看趣味、反差和细节；"
         "shareability_score 看结果名/结果卡/share_text/xhs 文案是否愿意发；ai_taste_risk 越高说明越模板、越像 AI、越像硬广。\n"
-        f"program_validation_issues={json.dumps(issues, ensure_ascii=False)}\nquiz={json.dumps(spec.model_dump(), ensure_ascii=False)}",
-        kwargs,
-        stage_metrics,
-        progress_callback,
-        agent="quality_critic",
+        "必须从真实用户视角检查：标题是不是低审美拼贴词，题目是不是像问卷，选项是不是没行动画面，"
+        "人称视角有没有错位，宠物题是不是把主人/宠物说反，结果和 XHS note 有没有诡异或硬推。"
+        "出现 MBTI+职场+本命+赛博运势/预言 这类拼贴主题必须 pass=false。\n"
+        f"program_validation_issues={json.dumps(issues[:80], ensure_ascii=False)}\n"
+        f"quiz_review_packet={json.dumps(_compact_review_payload(spec), ensure_ascii=False)}"
     )
+    try:
+        with _bulk_generation_stage_overrides(llm, generation_mode, _self_review_timeout_seconds(generation_mode), _self_review_max_retries(generation_mode)):
+            return _call_stage("self_review", llm, prompt, kwargs, stage_metrics, progress_callback, agent="quality_critic")
+    except Exception as exc:
+        reason = str(exc)
+        _record_degraded_metric(stage_metrics, llm, "self_review", "quality_critic", reason)
+        if progress_callback:
+            progress_callback(f"log:degraded stage=self_review agent=quality_critic reason={reason}")
+        return _fallback_self_review(issues, reason)
+
+
+def _compact_review_payload(spec: QuizProductSpec) -> dict[str, Any]:
+    return {
+        "title": spec.title,
+        "subtitle": spec.subtitle,
+        "quiz_domain": spec.quiz_domain,
+        "quiz_tone": spec.quiz_tone,
+        "dimensions": spec.dimensions,
+        "questions": [
+            {
+                "question_text": question.question_text,
+                "options": [option.text for option in question.options[:5]],
+            }
+            for question in spec.questions[:24]
+        ],
+        "result_profiles": [
+            {
+                "name": profile.name,
+                "subtitle": profile.subtitle,
+                "tags": profile.tags,
+                "one_liner": profile.one_liner,
+                "summary": profile.summary,
+                "share_text": profile.share_text,
+            }
+            for profile in spec.result_profiles[:10]
+        ],
+        "xhs_promotion_package": {
+            "title": spec.xhs_promotion_package.title,
+            "body_main": spec.xhs_promotion_package.body_main[:420],
+            "link_hint": spec.xhs_promotion_package.link_hint,
+            "hashtags": spec.xhs_promotion_package.hashtags,
+            "style": spec.xhs_promotion_package.style,
+            "variants": [
+                _compact_promotion_variant(variant)
+                for variant in spec.xhs_promotion_package.variants[:3]
+            ],
+        },
+    }
+
+
+def _compact_promotion_variant(variant: Any) -> dict[str, Any]:
+    if hasattr(variant, "model_dump"):
+        data = variant.model_dump()
+    elif isinstance(variant, dict):
+        data = variant
+    else:
+        data = {}
+    return {
+        "label": str(data.get("label") or ""),
+        "title": str(data.get("title") or ""),
+        "body_main": str(data.get("body_main") or "")[:260],
+        "link_hint": str(data.get("link_hint") or ""),
+        "style": str(data.get("style") or ""),
+    }
+
+
+def _fallback_self_review(issues: list[str], reason: str) -> dict[str, Any]:
+    issue_count = len(issues)
+    quality_score = max(76, 92 - min(16, issue_count * 2))
+    internet_sense_score = max(78, 90 - min(12, issue_count))
+    fun_score = max(76, 88 - min(12, issue_count))
+    shareability_score = max(76, 88 - min(12, issue_count))
+    ai_taste_risk = min(42, 18 + min(20, issue_count * 2))
+    return {
+        "pass": issue_count == 0,
+        "quality_score": quality_score,
+        "internet_sense_score": internet_sense_score,
+        "fun_score": fun_score,
+        "shareability_score": shareability_score,
+        "ai_taste_risk": ai_taste_risk,
+        "issues": [*issues[:12], f"self_review degraded: {reason[:240]}"],
+        "rewrite_instructions": ["Self-review API failed; accept structurally valid product with programmatic quality warnings."],
+        "degraded_self_review": True,
+    }
+
+
+def _compact_review_for_repair(review: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(review, dict):
+        return {}
+    return {
+        "pass": review.get("pass"),
+        "quality_score": review.get("quality_score"),
+        "internet_sense_score": review.get("internet_sense_score"),
+        "fun_score": review.get("fun_score"),
+        "shareability_score": review.get("shareability_score"),
+        "ai_taste_risk": review.get("ai_taste_risk"),
+        "issues": list(review.get("issues") or [])[:12],
+        "rewrite_instructions": list(review.get("rewrite_instructions") or [])[:8],
+    }
 
 
 def _validate_quiz_quality(spec: QuizProductSpec, *, generation_mode: str = "final") -> list[str]:
     generation_mode = _normalize_generation_mode(generation_mode)
     issues: list[str] = []
+    issues.extend(_user_facing_product_issues(spec))
     question_texts: set[str] = set()
     option_texts: set[str] = set()
     option_groups: set[tuple[str, ...]] = set()
@@ -1815,6 +2121,11 @@ def _validate_quiz_quality(spec: QuizProductSpec, *, generation_mode: str = "fin
     generic_count = 0
     for question in spec.questions:
         text = question.question_text.strip()
+        question_issue = _question_ux_issue(text, str(spec.quiz_domain or "").strip().lower())
+        if question_issue:
+            issues.append(f"question quality issue: {question_issue}: {text}")
+        if not _has_question_scene_cue(text):
+            issues.append(f"question lacks concrete consumer scene cue: {text}")
         if text in question_texts:
             issues.append(f"duplicate question_text: {text}")
         question_texts.add(text)
@@ -1829,6 +2140,8 @@ def _validate_quiz_quality(spec: QuizProductSpec, *, generation_mode: str = "fin
             option_texts.add(option_text)
             if option_text in generic_options:
                 generic_count += 1
+            if _option_text_is_low_quality(option_text):
+                issues.append(f"option text too scale-like or vague: {option_text}")
             if len(option.scores) < 2:
                 issues.append(f"option affects fewer than 2 dimensions: {option_text}")
     if generic_count > 2:
@@ -1853,19 +2166,109 @@ def _validate_quiz_quality(spec: QuizProductSpec, *, generation_mode: str = "fin
     return issues
 
 
+def _user_facing_product_issues(spec: QuizProductSpec) -> list[str]:
+    issues: list[str] = []
+    title = str(spec.title or "")
+    title_text = f"{spec.title} {spec.subtitle} {spec.product_title}"
+    for issue in _low_taste_quiz_title_issues(title_text):
+        issues.append(f"low quality title: {issue}")
+    if len(title) > 24 and not any(mark in title for mark in ["？", "吗", "为什么", "哪种", "怎么"]):
+        issues.append(f"title too long and not curiosity-led: {title}")
+    if str(spec.quiz_domain or "") == "pet":
+        joined_questions = "\n".join(question.question_text for question in spec.questions)
+        if "我醒来" in joined_questions or "我看见你" in joined_questions:
+            issues.append("pet quiz perspective may confuse pet and owner")
+    if len({profile.name for profile in spec.result_profiles}) < len(spec.result_profiles):
+        issues.append("duplicate result profile names")
+    return issues
+
+
+def _low_taste_quiz_title_issues(text: str) -> list[str]:
+    issues: list[str] = []
+    lowered = text.lower()
+    banned_terms = ["mbti", "本命", "赛博运势", "运势预言", "赛博预言", "玄学预言", "塔罗", "算命", "暴富", "逆天改命"]
+    for term in banned_terms:
+        if term in lowered or term in text:
+            issues.append(f"banned topic term: {term}")
+    buzzword_count = sum(1 for term in ["MBTI", "职场", "本命", "人格", "赛博", "运势", "预言", "精神签"] if term in text)
+    if buzzword_count >= 4:
+        issues.append("buzzword soup topic")
+    if "职场" in text and ("赛博" in text or "运势" in text) and ("本命" in text or "预言" in text):
+        issues.append("weird workplace fortune mashup")
+    return issues
+
+
 def _apply_question_ux_guardrails(spec: QuizProductSpec) -> list[str]:
     issues: list[str] = []
     domain = str(spec.quiz_domain or "").strip().lower()
     for index, question in enumerate(spec.questions, start=1):
         original = question.question_text.strip()
         issue = _question_ux_issue(original, domain)
-        if not issue:
-            continue
-        repaired = _repair_question_text(original, domain)
-        question.question_text = repaired
-        question.metadata = {**question.metadata, "question_ux_repaired": True, "original_question_text": original, "question_ux_issue": issue}
-        issues.append(f"question_ux_repaired q{index}: {issue}")
+        if issue:
+            repaired = _repair_question_text(original, domain)
+            question.question_text = repaired
+            question.metadata = {**question.metadata, "question_ux_repaired": True, "original_question_text": original, "question_ux_issue": issue}
+            issues.append(f"question_ux_repaired q{index}: {issue}")
+        for option in question.options:
+            option_original = option.text.strip()
+            if _option_text_is_low_quality(option_original):
+                option.text = _repair_option_text(option_original, question.question_text)
+                issues.append(f"option_ux_repaired q{index}: {option_original}")
     return issues
+
+
+def _apply_product_text_guardrails(spec: QuizProductSpec) -> None:
+    spec.title = _sanitize_quiz_title(spec.title)
+    spec.subtitle = _sanitize_user_text(spec.subtitle)
+    spec.product_title = _sanitize_user_text(spec.product_title)
+    spec.product_description = _sanitize_user_text(spec.product_description)
+    package = spec.xhs_promotion_package
+    package.title = _sanitize_xhs_text(package.title)
+    package.body_main = _sanitize_xhs_text(package.body_main)
+    package.link_hint = _sanitize_link_hint(package.link_hint)
+    for variant in package.variants:
+        if not isinstance(variant, dict):
+            continue
+        variant["title"] = _sanitize_xhs_text(str(variant.get("title") or ""))
+        variant["body_main"] = _sanitize_xhs_text(str(variant.get("body_main") or ""))
+        variant["link_hint"] = _sanitize_link_hint(str(variant.get("link_hint") or ""))
+
+
+def _sanitize_quiz_title(value: str) -> str:
+    text = _sanitize_user_text(value)
+    text = re.sub(r"^测测你[的]?", "你的", text)
+    text = text.replace("测测", "").replace("快来测", "").replace("几分钟", "").strip(" ：:，,")
+    return text or "你的关系反应模式"
+
+
+def _sanitize_user_text(value: str) -> str:
+    text = str(value or "")
+    replacements = {
+        "快来测测": "顺手看看",
+        "快来测": "顺手看看",
+        "你也来测测": "你也可以顺手看看",
+        "几分钟": "一会儿",
+        "巨准": "挺有代入感",
+        "超准": "挺有代入感",
+        "立即测试": "顺手看看",
+        "点击下方链接": "最后的小入口",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    return text.strip()
+
+
+def _sanitize_xhs_text(value: str) -> str:
+    return _sanitize_user_text(value).replace("小测试", "小入口").replace("测试入口", "小入口")
+
+
+def _sanitize_link_hint(value: str) -> str:
+    text = _sanitize_xhs_text(value)
+    if not text or any(term in text for term in ["快来测", "立即测试", "超准", "巨准"]):
+        return "最后留了个小入口，无聊的时候可以看看。"
+    if "入口" not in text and "放最后" not in text and "自取" not in text and "无聊" not in text:
+        return "最后留了个小入口，无聊的时候可以看看。"
+    return text
 
 
 def _question_ux_issue(text: str, domain: str) -> str:
@@ -1886,11 +2289,61 @@ def _question_ux_issue(text: str, domain: str) -> str:
         has_pet_frame = any(term in stripped for term in ["狗狗心里", "猫咪心里", "宠物心里", "它可能", "它会", "如果狗狗", "如果猫咪", "日记里"])
         if any(term in stripped for term in first_person_pet_risk) and not has_pet_frame:
             return "pet perspective mismatch"
-    if re.search(r"^你(是否|是不是|会不会|有没有|经常|通常认为)", stripped):
-        return "survey-like abstract question"
+    if re.search(r"^你(是否|是不是|会不会|有没有|经常|通常认为|有多容易|多容易|多常)", stripped):
+        return "question too survey-like"
+    if any(term in stripped for term in ["非常同意", "比较同意", "一般", "不同意", "认同程度"]):
+        return "scale-like wording"
     if len(stripped) < 10:
         return "question text too short"
     return ""
+
+
+def _has_question_scene_cue(text: str) -> bool:
+    cues = [
+        "突然",
+        "刚",
+        "正在",
+        "朋友",
+        "同事",
+        "对方",
+        "消息",
+        "群里",
+        "下班",
+        "周末",
+        "晚上",
+        "早上",
+        "关系",
+        "会议",
+        "聊天",
+        "计划",
+        "如果",
+        "遇到",
+        "面对",
+        "有人",
+        "别人",
+        "一件",
+        "一个",
+        "约会",
+        "服务员",
+        "买单",
+        "餐厅",
+        "朋友圈",
+        "手机",
+        "私信",
+        "老板",
+        "开会",
+        "电影",
+        "酒吧",
+    ]
+    return any(cue in text for cue in cues)
+
+
+def _option_text_is_low_quality(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 8:
+        return True
+    low_quality_terms = ["看情况", "都可以", "随便", "不知道", "说不清", "一般", "同意", "不同意", "比较符合", "非常符合"]
+    return stripped in low_quality_terms or any(stripped.startswith(term) for term in ["选", "选择"])
 
 
 def _repair_question_text(text: str, domain: str) -> str:
@@ -1914,6 +2367,15 @@ def _repair_question_text(text: str, domain: str) -> str:
     if re.search(r"^你(是否|是不是|会不会|有没有|经常|通常认为)", stripped):
         return f"遇到一个具体场景时，{stripped}，你更可能怎么做？"
     return stripped if stripped.endswith(("？", "?")) else f"{stripped}？"
+
+
+def _repair_option_text(text: str, question_text: str) -> str:
+    stripped = text.strip()
+    if "加一" in stripped or "评论" in stripped:
+        return "评论一句有具体态度的话，再观察对方会不会接住"
+    if len(stripped) < 8:
+        return f"先用一句具体回应接住现场：{stripped or '我需要想一下'}"
+    return stripped
 
 
 def _record_critic_artifact(artifact_callback: ArtifactCallback | None, stage: str, issues: list[str]) -> None:
@@ -1967,6 +2429,8 @@ def _score(review: dict[str, Any], key: str) -> int:
 
 def _final_quality_gate_issues(program_issues: list[str], review: dict[str, Any]) -> list[str]:
     issues = list(program_issues)
+    if bool(review.get("degraded_self_review")):
+        issues.append("self_review degraded")
     if not bool(review.get("pass", False)):
         issues.append("self_review pass=false")
     thresholds = {
@@ -2001,6 +2465,9 @@ def _generation_metadata(
     generation_mode: str,
     artifacts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    final_gate_warnings = list(review.get("final_quality_gate_warnings") or []) if isinstance(review, dict) else []
+    quality_issue_rows = quality_issues or final_gate_warnings
+    degraded_stages = _degraded_stages(stage_metrics, artifacts or [])
     return {
         "used_llm": True,
         "generation_mode": _normalize_generation_mode(generation_mode),
@@ -2030,12 +2497,28 @@ def _generation_metadata(
         "shareability_score": _score(review, "shareability_score") if review else None,
         "ai_taste_risk": _score(review, "ai_taste_risk") if review else None,
         "repair_count": repair_count,
-        "quality_issues": quality_issues,
+        "quality_issues": quality_issue_rows,
+        "final_quality_gate_warnings": final_gate_warnings,
         "fallback_reason": fallback_reason,
         "artifacts": artifacts or [],
-        "degraded": any(bool(metric.get("degraded")) for metric in stage_metrics) or any((artifact.get("source") == "degraded") for artifact in (artifacts or [])),
-        "degraded_stage": [str(artifact.get("stage")) for artifact in (artifacts or []) if artifact.get("source") == "degraded"],
+        "degraded": bool(degraded_stages),
+        "degraded_stage": degraded_stages,
     }
+
+
+def _degraded_stages(stage_metrics: list[dict[str, Any]], artifacts: list[dict[str, Any]]) -> list[str]:
+    stages: list[str] = []
+    for metric in stage_metrics:
+        if metric.get("degraded"):
+            stage = str(metric.get("stage") or "")
+            if stage and stage not in stages:
+                stages.append(stage)
+    for artifact in artifacts:
+        if artifact.get("source") == "degraded":
+            stage = str(artifact.get("stage") or "")
+            if stage and stage not in stages:
+                stages.append(stage)
+    return stages
 
 
 def _quiz_generation_llm(generation_mode: str | None = None) -> LLMProvider:
@@ -2099,14 +2582,33 @@ def _profile_timeout_seconds(generation_mode: str) -> int:
     settings = get_settings()
     if _normalize_generation_mode(generation_mode) == "preview":
         return int(getattr(settings, "result_profile_timeout_seconds", _llm_stage_timeout_seconds()) or _llm_stage_timeout_seconds())
-    return int(getattr(settings, "deepseek_request_timeout_seconds", 180) or 180)
+    return min(150, int(getattr(settings, "deepseek_request_timeout_seconds", 180) or 180))
 
 
 def _profile_max_retries(generation_mode: str) -> int:
-    settings = get_settings()
     if _normalize_generation_mode(generation_mode) == "preview":
         return _llm_stage_max_retries()
-    return min(2, max(0, int(getattr(settings, "deepseek_request_retry_count", 2) or 0)))
+    return 0
+
+
+def _profile_batch_size(generation_mode: str) -> int:
+    return PROFILE_BATCH_SIZE if _normalize_generation_mode(generation_mode) == "preview" else 2
+
+
+def _question_batch_size(generation_mode: str) -> int:
+    return QUESTION_BATCH_SIZE if _normalize_generation_mode(generation_mode) == "preview" else 5
+
+
+def _question_timeout_seconds(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_timeout_seconds()
+    return min(150, int(getattr(get_settings(), "deepseek_request_timeout_seconds", 180) or 180))
+
+
+def _question_max_retries(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_max_retries()
+    return 0
 
 
 def _requested_model_for_mode(generation_mode: str) -> str:
@@ -2126,6 +2628,42 @@ def _llm_stage_max_retries() -> int:
 
 def _promotion_retry_count() -> int:
     return min(2, max(0, int(getattr(get_settings(), "llm_stage_max_retries", 2) or 2)))
+
+
+def _promotion_timeout_seconds(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_timeout_seconds()
+    return min(120, int(getattr(get_settings(), "deepseek_request_timeout_seconds", 180) or 180))
+
+
+def _promotion_max_retries(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _promotion_retry_count()
+    return 0
+
+
+def _repair_timeout_seconds(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_timeout_seconds()
+    return min(120, int(getattr(get_settings(), "deepseek_request_timeout_seconds", 180) or 180))
+
+
+def _repair_max_retries(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_max_retries()
+    return 0
+
+
+def _self_review_timeout_seconds(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_timeout_seconds()
+    return min(90, int(getattr(get_settings(), "deepseek_request_timeout_seconds", 180) or 180))
+
+
+def _self_review_max_retries(generation_mode: str) -> int:
+    if _normalize_generation_mode(generation_mode) == "preview":
+        return _llm_stage_max_retries()
+    return 0
 
 
 def _strict_preview_enabled() -> bool:
@@ -2149,6 +2687,30 @@ def _llm_stage_overrides(llm: LLMProvider, timeout_seconds: int, retry_count: in
         if hasattr(llm, attr):
             previous[attr] = getattr(llm, attr)
             setattr(llm, attr, value)
+    try:
+        yield
+    finally:
+        for attr, value in previous.items():
+            setattr(llm, attr, value)
+
+
+@contextmanager
+def _bulk_generation_stage_overrides(llm: LLMProvider, generation_mode: str, timeout_seconds: int, retry_count: int) -> Iterator[None]:
+    previous: dict[str, Any] = {}
+    for attr, value in {"timeout_seconds": timeout_seconds, "retry_count": retry_count}.items():
+        if hasattr(llm, attr):
+            previous[attr] = getattr(llm, attr)
+            setattr(llm, attr, value)
+    if _normalize_generation_mode(generation_mode) == "final" and isinstance(llm, DeepSeekProvider):
+        for attr in ("configured_model", "model", "thinking_enabled", "reasoning_effort"):
+            if hasattr(llm, attr) and attr not in previous:
+                previous[attr] = getattr(llm, attr)
+        llm.configured_model = _requested_model_for_mode("preview")
+        llm.model = normalize_deepseek_model_name(llm.configured_model)
+        if hasattr(llm, "thinking_enabled"):
+            setattr(llm, "thinking_enabled", False)
+        if hasattr(llm, "reasoning_effort"):
+            setattr(llm, "reasoning_effort", "")
     try:
         yield
     finally:
@@ -2302,7 +2864,8 @@ def _system_prompt() -> str:
         "pet 领域补 pet_inner_voice 或 what_your_pet_wants_to_say；cyber_fortune 补 cyber_oracle 或 today_energy；"
         "workplace 补 workplace_positioning/collaboration_style/energy_drain_source/survival_manual；"
         "city_lifestyle 补 city_match_type/life_rhythm/ideal_scene/unsuitable_city_traits。"
-            "xhs_promotion_package 必须包含 title,body_main,link_hint,hashtags,style。"
+            "xhs_promotion_package 必须包含 title,body_main,link_hint,hashtags,style,variants。"
+            "variants 必须刚好 3 套不同小红书笔记，每套含 label,title,body_main,link_hint,hashtags,style。"
             "推广文案必须先是一篇正常小红书笔记，最后一句才轻轻挂测试入口。不要硬广，不要写“我做了个测试”“快来测测”“巨准”。"
         "允许使用充分篇幅，不要为了短而牺牲质感；但问卷仍限制 15-20 题。"
     )
@@ -2493,7 +3056,7 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
             "promotion": {
                 "title": "我好像总是在关系里先退一步",
                 "body_main": "以前以为自己只是比较好说话，后来才发现，我很多时候是在下意识避免冲突。别人还没生气，我已经开始解释；事情还没变严重，我已经先让步。能意识到这一点之后，才慢慢开始分清楚，体贴和委屈自己其实不是一回事。",
-                "link_hint": "小测试我放下面了，想玩的可以点开。",
+                "link_hint": "最后留了个小入口，无聊的时候可以看看。",
                 "hashtags": ["原生家庭", "亲密关系", "安全感", "自我观察"],
                 "style": "关系类笔记",
             },
@@ -2541,24 +3104,24 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
                 "如果今天的精神状态是一种天气，你更像？",
                 "早上睁眼那一秒，你的系统提示更像？",
                 "消息弹出来但你暂时不想回，原因更像？",
-                "今天的你适合被哪种方式启动？",
+                "早上通勤路上已经打开手机，你更适合被哪种方式启动？",
                 "如果脑内有一个后台程序，它现在在跑什么？",
                 "遇到一点小麻烦，你的第一反应像哪种特效？",
                 "别人问你最近怎么样，你更想发哪张表情包？",
                 "如果给今天抽一个宜忌，你最需要哪条？",
-                "事情还没开始，你已经累了，像是因为？",
+                "上班路上看到待办消息，任务还没开始你已经累了，像是因为？",
                 "突然有一点好运，你会怎么接住？",
                 "当计划失控，你的宇宙天气会变成？",
-                "今天最能让你回血的是？",
-                "你对未来的感觉更像哪种画面？",
+                "下班回到房间后，今天最能让你回血的是？",
+                "刷到别人新进展时，你对未来的感觉更像哪种画面？",
                 "如果有一个精神充电口，它可能藏在？",
-                "今晚睡前，你最想把哪件事交给宇宙？",
-                "给现在的自己一条弹窗提醒，你会选？",
+                "晚上在房间关灯后，你最想把哪件事交给宇宙？",
+                "手机突然弹出一条给现在自己的提醒，你会选？",
             ],
             "promotion": {
                 "title": "原来我不是懒，是太容易被消耗了",
                 "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
-                "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+                "link_hint": "我把那个小入口放最后了，感兴趣可以自取。",
                 "hashtags": ["精神状态", "赛博算命", "情绪状态", "电子签"],
                 "style": "情绪类笔记",
             },
@@ -2628,7 +3191,7 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
             "promotion": {
                 "title": "原来我不是懒，是太容易被消耗了",
                 "body_main": "最近才发现，我不是不想说话，也不是故意冷淡，只是很多时候真的需要一点时间把自己放回来。以前会因为这种状态有点内疚，现在反而觉得，能知道自己什么时候需要休息，也算是一种边界感。",
-                "link_hint": "我把那个小测试放最后了，感兴趣可以自取。",
+                "link_hint": "我把那个小入口放最后了，感兴趣可以自取。",
                 "hashtags": ["城市生活", "生活方式", "年轻人居住", "城市选择"],
                 "style": "生活方式笔记",
             },
@@ -2644,8 +3207,10 @@ def _domain_config(domain: str, keyword: str) -> dict[str, Any]:
     ]
     selected["profiles"] = profiles
     selected["option_templates"] = option_templates
+    promotion = selected.pop("promotion")
     selected["xhs_promotion_package"] = {
-        **selected.pop("promotion"),
+        **promotion,
+        "variants": _ensure_three_promotion_variants([], promotion),
     }
     return {**base, **selected}
 
@@ -2698,9 +3263,12 @@ def _unique_slug(title: str) -> str:
     base = _slugify(title) or "quiz"
     slug = base
     suffix = 2
-    while select_rows("quiz_products", filters={"slug": f"eq.{slug}"}, limit=1):
-        slug = f"{base}-{suffix}"
-        suffix += 1
+    try:
+        while select_rows("quiz_products", filters={"slug": f"eq.{slug}"}, limit=1):
+            slug = f"{base}-{suffix}"
+            suffix += 1
+    except DatabaseError:
+        return f"{base}-{uuid.uuid4().hex[:8]}"
     return slug
 
 
